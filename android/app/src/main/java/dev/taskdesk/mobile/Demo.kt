@@ -14,7 +14,7 @@ private typealias Obj = MutableMap<String, Any?>
 
 /**
  * The demo: "Try the demo" on the pairing screen. A phone listener inside the app with sample tasks, so the app can be
- * tried (and reviewed in the store) without a Taskdesk of one's own. `Api` answers every call of a demo pairing from
+ * tried (and reviewed in the store) without a Dreamshift of one's own. `Api` answers every call of a demo pairing from
  * here; nothing leaves the phone. A reply or a picked next step sets the task to work and, a few seconds later, it
  * comes back with a done card, like an agent would.
  */
@@ -43,6 +43,9 @@ object Demo {
      * Where web/demo.json comes from: the app's assets (the build copies the one file there, app/build.gradle.kts
      * `demoAssets`; [init] points here), else the class path (unit tests have web/ as a test resource folder).
      */
+    /** Extra settings-list samples (screenshots, `--ez demoLists true`): off by default so DemoTest sees the shared sample set. */
+    @Volatile var lists = false
+
     private var source: () -> String? = { Demo::class.java.classLoader?.getResourceAsStream("demo.json")?.use { it.bufferedReader().readText() } }
     private var parsed: JsonObject? = null
 
@@ -58,6 +61,34 @@ object Demo {
         val doc = parsed ?: runCatching { kotlinx.serialization.json.Json.parseToJsonElement(source() ?: error("no demo.json")) as JsonObject }
             .onFailure { runCatching { android.util.Log.w("Demo", "No demo samples: ${it.message}") } }.getOrNull()?.also { parsed = it }
         return (doc?.let { fresh(it) } as? Map<String, Any?>).orEmpty()
+    }
+
+    /** demo.json in the person's language, by its own rule (`i18n`; the same as `localize` in web/demo.ts and Demo.swift):
+     *  the strings under its `text` keys, in its `lists` arrays, the `name` of each item under its `named` keys and the
+     *  `text` keys inside the JSON strings under its `json` keys go through [tr]; ids, times, commands and a tool's JSON
+     *  answer stay. */
+    @Suppress("UNCHECKED_CAST")
+    internal fun localize(d: Map<String, Any?>, say: (String) -> String = { tr(it) }): Map<String, Any?> {
+        val rule = d["i18n"] as? Map<String, Any?> ?: return d
+        fun keys(k: String) = (rule[k] as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+        val text = keys("text"); val lists = keys("lists"); val named = keys("named"); val json = keys("json")
+        fun walk(v: Any?, key: String): Any? = when (v) {
+            is String -> when {
+                key in text -> if (v.startsWith("{")) v else say(v)
+                key in json -> runCatching { kotlinx.serialization.json.Json.parseToJsonElement(v) as JsonObject }.getOrNull()?.let { encode(walk(fresh(it), "")) } ?: v
+                else -> v
+            }
+            is List<*> -> v.mapTo(mutableListOf()) { x ->
+                when {
+                    key in lists && x is String -> say(x)
+                    key in named && x is Map<*, *> -> (walk(x, "") as MutableMap<String, Any?>).also { m -> (x["name"] as? String)?.let { m["name"] = say(it) } }
+                    else -> walk(x, "")
+                }
+            }
+            is Map<*, *> -> v.entries.associateTo(mutableMapOf<String, Any?>()) { (k, x) -> k.toString() to if (k == "_about" || k == "i18n") x else walk(x, k.toString()) }
+            else -> v
+        }
+        return walk(d, "") as Map<String, Any?>
     }
 
     private fun fresh(e: JsonElement): Any? = when (e) {
@@ -110,6 +141,8 @@ object Demo {
         /** The account the switcher put first; the Connectors page's one broken key, until it is replaced. */
         var active = "a1"
         var stripeKeyOk = false
+        /** Catalog entries connected in the demo (Settings › Connectors › Connect a service). */
+        val connected = mutableSetOf<String>()
         val reports = mutableListOf<Obj>()
         // Approvals (Settings › Connectors and the popup): the card payment of "Renew the domain" asks once its chat is opened.
         val grants = mutableListOf<Obj>()
@@ -124,7 +157,7 @@ object Demo {
             fun said(id: String, text: String): Obj = mutableMapOf("id" to id, "at" to 2, "kind" to "assistant", "text" to text)
             fun option(label: String, vararg extra: Pair<String, Any?>): Obj = mutableMapOf("label" to label, *extra)
             // The shared sample tasks, events, to-dos and issues of every app (web/demo.json).
-            shareSamples(sample(), now)
+            shareSamples(localize(sample()), now)
             // Android's own samples on top, next to the shared tasks they belong with in the list.
             fun after(id: String, t: Obj) { val i = tasks.indexOfFirst { it["id"] == id }; tasks.add(if (i < 0) tasks.size else i + 1, t) }
             fun own(id: String, title: String, dir: String, ago: Long, vararg extra: Pair<String, Any?>): Obj =
@@ -294,7 +327,7 @@ object Demo {
                 }))
                 // The server browser: a profile, so the Chats screen's globe shows; the live view itself is DemoLive.
                 url == "/api/browser" -> encode(mapOf("enabled" to true, "profiles" to listOf(mapOf("name" to "demo", "state" to "running"))))
-                url == "/api/bug-reports" -> encode(mapOf("sending" to false, "offers" to s.bugOffers, "reports" to s.reports, "repo" to "taskdeskdev/taskdesk", "github" to null))
+                url == "/api/bug-reports" -> encode(mapOf("sending" to false, "offers" to s.bugOffers, "reports" to s.reports, "repo" to "dreamshiftdev/dreamshift", "github" to null))
                 url == "/api/accounts" -> encode(listOf(
                     mapOf("id" to "a1", "email" to "alice@example.com", "plan" to "Max", "active" to (s.active == "a1"), "rank" to 0, "checkedAt" to now - 4 * 60_000, "tasks" to listOf(mapOf("id" to "t1", "title" to "Demo")),
                         "usage" to mapOf("fiveHour" to mapOf("pct" to 42, "resetsAt" to now + 2 * 3_600_000), "sevenDay" to mapOf("pct" to 71, "resetsAt" to now + 3 * 86_400_000))),
@@ -303,7 +336,9 @@ object Demo {
                 ))
                 url == "/api/people" -> encode(s.people)
                 url == "/api/logins" -> logins(s, now)
-                url == "/api/connectors/prompt" -> encode(mapOf("prompt" to "Connect " + (CATALOG_TITLES[path.substringAfter("id=", "").substringBefore('&')] ?: "it") + " as a connector for all my agents."))
+                url == "/api/connectors/prompt" -> encode(mapOf("prompt" to "Connect " + (DEMO_CATALOG.firstOrNull { it["id"] == java.net.URLDecoder.decode(path.substringAfter("id=", "").substringBefore('&'), "UTF-8") }?.get("title") ?: "it") + " as a connector for all my agents."))
+                url == "/api/connectors/catalog" -> catalogDemo(s, path)
+                url == "/api/logins/redirect" -> encode(mapOf("redirect" to "https://dreamshift.example.com/api/logins/callback")) // i18n-ignore: demo data
                 url == "/api/logins/summary" -> encode(mapOf("broken" to if (s.stripeKeyOk) 0 else 1))
                 url == "/api/providers" -> encode(mapOf("providers" to listOf(mapOf("id" to "claude", "kind" to "claude", "name" to "Claude", "ready" to true, "status" to "ok"))))
                 url == "/api/settings/personal" -> encode(personal(s))
@@ -314,7 +349,13 @@ object Demo {
                 url == "/api/places" -> encode(listOf(mapOf("id" to "auto", "name" to "Auto", "default" to true), mapOf("id" to "mac", "name" to "This server", "default" to false, "tasks" to 3, "status" to mapOf("ok" to true, "memAvailableMb" to 41000, "memTotalMb" to 64000)), mapOf("id" to "laptop", "name" to "Your computer", "mac" to true, "default" to false, "tasks" to 1, "status" to mapOf("ok" to true, "memAvailableMb" to 9000, "memTotalMb" to 16000)), mapOf("id" to "build", "name" to "Build server", "ssh" to "ci@build.example.com", "default" to false, "tasks" to 0, "status" to mapOf("ok" to true, "memAvailableMb" to 30000, "memTotalMb" to 32000)), mapOf("id" to "old", "name" to "Old box", "ssh" to "me@old.example.com", "default" to false, "tasks" to 0, "status" to mapOf("ok" to false, "error" to "Not reachable"))))
                 url == "/api/mesh" -> encode(mapOf("on" to true, "devices" to listOf(mapOf("id" to "1", "name" to "work-laptop", "ip" to "100.64.0.2", "online" to true), mapOf("id" to "2", "name" to "phone", "kind" to "phone", "ip" to "100.64.0.3", "online" to false, "lastSeen" to "2026-12-01T09:00:00Z"))))
                 p.size == 4 && p[1] == "tasks" && p[3] == "events" -> { if (p[2] == "t12") askToPay(s, now); encode(s.events[p[2]] ?: emptyList<Any>()) }
-                url == "/api/vault" -> encode(mapOf("logins" to mapOf("person" to "demo", "grants" to s.grants)))
+                url == "/api/vault" -> encode(mapOf("logins" to mapOf("person" to "demo", "minutes" to 120,
+                    "vaults" to if (lists) listOf(mapOf("slug" to "op-work", "name" to "Work", "tier" to "free", "items" to 48, "manager" to "onepassword")) else emptyList<Any>(),
+                    "grants" to s.grants)))
+                url == "/api/secrets" && lists -> secretsDemo(now)
+                url == "/api/mac" && lists -> macDemo(now)
+                url == "/api/passwords" && lists -> passwordsDemo()
+                url == "/api/vault/passwords" && lists -> encode(mapOf("person" to "demo", "vaults" to ownVaultsDemo()))
                 else -> throw dev.taskdesk.mobile.api.ApiException(404, tr("Not in the demo"))
             }
         }
@@ -339,11 +380,30 @@ object Demo {
             url == "/api/settings/favorites" -> { s.me["favorites"] = b["favorites"] ?: emptyList<Any>(); return encode(mapOf("favorites" to s.me["favorites"])) }
             url == "/api/settings/name" -> { s.me["name"] = (b["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: s.me["name"]; return encode(mapOf("name" to s.me["name"])) }
             url == "/api/settings/names-in-app-language" -> { s.me["namesInAppLanguage"] = b["on"] == true; return encode(mapOf("on" to s.me["namesInAppLanguage"])) }
-            url == "/api/settings/language" -> { s.me["language"] = if (b["language"] == "de") "de" else "en"; return encode(mapOf("language" to s.me["language"])) }
-            // Accounts and connectors: the switch and a key change work here; a sign-in page needs a real Taskdesk.
+            url == "/api/settings/brand-revealed" -> { s.me["brandRevealed"] = b["revealed"] == true; return encode(mapOf("brandRevealed" to s.me["brandRevealed"])) }
+            url == "/api/settings/language" -> { s.me["language"] = I18n.langOf(b["language"] as? String).code; return encode(mapOf("language" to s.me["language"])) }
+            // Accounts and connectors: the switch and a key change work here; a sign-in page needs a real Dreamshift.
             url == "/api/accounts/switch" -> { s.active = if (b["account"] == "a2") "a2" else "a1"; return OK }
             url.startsWith("/api/accounts/") && url.endsWith("/relogin") -> return OK
-            url == "/api/logins/login" -> throw dev.taskdesk.mobile.api.ApiException(400, tr("Signing in again needs a real Taskdesk, not the demo."))
+            url == "/api/logins/login" -> throw dev.taskdesk.mobile.api.ApiException(400, tr("Signing in again needs a real Dreamshift, not the demo."))
+            // Connect from the catalog: a key or a value it needs comes back as missing (the form marks it), else it is
+            // connected at once (no sign-in page in the demo).
+            url == "/api/connectors/connect" -> {
+                val id = b["id"] as? String ?: throw dev.taskdesk.mobile.api.ApiException(400, "Which connector? `id` is missing.") // i18n-ignore: the server's English
+                val e = DEMO_CATALOG.firstOrNull { it["id"] == id }
+                @Suppress("UNCHECKED_CAST") val keys = ((e?.get("auth") as? Map<String, Any?>)?.get("keys") as? List<Map<String, Any?>>).orEmpty().map { it["name"] as String }
+                @Suppress("UNCHECKED_CAST") val vars = (e?.get("vars") as? List<Map<String, Any?>>).orEmpty().filter { it["required"] == true }.map { it["name"] as String }
+                @Suppress("UNCHECKED_CAST") val gotKeys = (b["keys"] as? Map<String, Any?>).orEmpty().filterValues { (it as? String).orEmpty().isNotBlank() }.keys
+                @Suppress("UNCHECKED_CAST") val gotVars = (b["vars"] as? Map<String, Any?>).orEmpty().filterValues { (it as? String).orEmpty().isNotBlank() }.keys
+                val missing = mapOf("keys" to keys.filter { it !in gotKeys }, "vars" to vars.filter { it !in gotVars })
+                val name = (e?.get("name") as? String) ?: id.substringAfterLast('/').substringAfter("://").substringBefore('/').substringBefore('.')
+                if (missing.values.any { it.isNotEmpty() }) {
+                    val err = "$name needs ${missing.values.flatten().joinToString(", ")}." // i18n-ignore: the server's English
+                    throw dev.taskdesk.mobile.api.ApiException(400, err, body = encode(mapOf("error" to err, "missing" to missing)))
+                }
+                s.connected += id
+                return encode(mapOf("name" to name, "next" to "done"))
+            }
             url == "/api/logins/secret" -> {
                 if (b["name"] == "STRIPE_API_KEY") s.stripeKeyOk = true
                 return logins(s, now).dropLast(1) + ",\"result\":{\"ok\":true}}"
@@ -353,10 +413,10 @@ object Demo {
             url == "/api/bug-reports/preview" -> {
                 val text = b["text"] as? String ?: ""
                 val title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "Bug" // i18n-ignore: demo data
-                val issueUrl = "https://github.com/taskdeskdev/taskdesk/issues/new?title=" + java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
+                val issueUrl = "https://github.com/dreamshiftdev/dreamshift/issues/new?title=" + java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
                 return encode(mapOf("report" to (b - "screenshot" + mapOf("schema" to "taskdesk.bug-report/1")), "sending" to false, "issue" to mapOf("title" to title, "body" to text, "url" to issueUrl)))
             }
-            // Take it to GitHub: a new task as on a real Taskdesk (the demo's agent posts nothing).
+            // Take it to GitHub: a new task as on a real Dreamshift (the demo's agent posts nothing).
             url == "/api/bug-reports/github" -> {
                 val text = (b["text"] as? String).orEmpty()
                 val t = githubTask(s, now, text)
@@ -499,6 +559,12 @@ object Demo {
                     else -> work()
                 }
             }
+            // Scheduled › Delete: the schedule goes, the chat stays.
+            "unschedule" -> {
+                @Suppress("UNCHECKED_CAST") val wf = t["workflow"] as? MutableMap<String, Any?>
+                @Suppress("UNCHECKED_CAST") val jobs = (wf?.get("jobs") as? List<Obj>).orEmpty()
+                wf?.set("jobs", jobs.filter { it["id"] != b["jobId"] })
+            }
             // "?" on an option, a next step or a stack card (server/cardqaflow.ts askOnCard): the question goes onto the
             // card, nothing is picked, and the demo agent answers into the card a moment later (answerQuestions).
             "explain", "stack-ask" -> {
@@ -567,7 +633,7 @@ object Demo {
                     // An option's "?": the shared sample answer (web/demo.json `explain`); a question of one's own: Android's card answer.
                     val option = (q["option"] as? Number)?.toInt()
                     val a = s.explain?.takeIf { option != null }?.replace("{n}", "${option!! + 1}")
-                        ?: "In the demo nothing runs, so this is a sample answer. On your own Taskdesk the agent answers your question right here in the card, with a screenshot when that shows it better, and the card stays open until you decide." // i18n-ignore: demo data, English like the shared samples
+                        ?: "In the demo nothing runs, so this is a sample answer. On your own Dreamshift the agent answers your question right here in the card, with a screenshot when that shows it better, and the card stays open until you decide." // i18n-ignore: demo data, English like the shared samples
                     q.toMutableMap().apply { put("a", a); put("aAt", now.toDouble()) }
                 }
             }
@@ -631,35 +697,146 @@ object Demo {
 
     private const val OK = "{\"ok\":true}"
 
-    /** Settings › Connectors in the demo: one connector of each kind, the Stripe key broken until replaced. */
-    private val CATALOG_TITLES = mapOf("google" to "Google Workspace", "ms365" to "Microsoft 365", "slack" to "Slack", "notion" to "Notion", "github" to "GitHub", "linear" to "Linear", "hubspot" to "HubSpot")
+    /** Settings › Connectors › Connect a service in the demo (server/routes/connectorcatalog.ts's demo entries, in the
+     *  server's popularity order): built-in,
+     *  team, GitHub's MCP Registry and official MCP Registry entries, so every group, label and form shows. Example names only. */
+    private fun demoEntry(id: String, title: String, about: String, publisher: String, domain: String?, category: String, kind: String, source: String, stars: Int?,
+                          tools: Int? = null, keys: List<Map<String, Any?>> = emptyList(), vars: List<Map<String, Any?>> = emptyList(), icon: String? = null, accounts: Boolean = false, note: String? = null): Map<String, Any?> = buildMap {
+        put("id", id); put("name", id.substringAfterLast('/')); put("title", title); put("about", about)
+        put("publisher", buildMap { put("name", publisher); domain?.let { put("domain", it) } }); put("icon", icon); put("category", category)
+        put("source", source); stars?.let { put("stars", it) }; put("auth", mapOf("kind" to kind, "keys" to keys)); put("vars", vars); put("accounts", accounts); put("tools", tools)
+        note?.let { put("note", it) }
+        // Where it runs: a remote address, else (an entry of a registry) the package run on this side.
+        put("runs", domain?.let { mapOf("where" to "remote", "host" to "mcp.$it") } ?: mapOf("where" to "local", "package" to "npm @${publisher.lowercase()}/${id.substringAfterLast('/')}-mcp@1.0.0")) // i18n-ignore: demo data
+    }
+    private fun demoKey(name: String, label: String, help: String) = mapOf("name" to name, "label" to label, "help" to help, "url" to "https://example.com/settings/keys")
+    private val DEMO_CATALOG = listOf( // i18n-ignore: demo data
+        demoEntry("linear", "Linear", "Issues, projects and cycles", "Linear", "linear.app", "tasks", "oauth", "dreamshift", null, tools = 23, icon = "/connectors/linear.svg"), // i18n-ignore: demo data
+        demoEntry("notion", "Notion", "Pages and databases", "Notion", "notion.so", "work", "oauth", "dreamshift", null, tools = 14, icon = "/connectors/notion.svg"), // i18n-ignore: demo data
+        demoEntry("github", "GitHub", "Repositories, issues and pull requests", "GitHub", "github.com", "code", "account", "dreamshift", null, tools = 40, icon = "/connectors/github.svg"), // i18n-ignore: demo data
+        demoEntry("slack", "Slack", "Channels and messages", "Slack", "slack.com", "work", "oauth", "dreamshift", null, tools = 12, icon = "/connectors/slack.svg", accounts = true), // i18n-ignore: demo data
+        demoEntry("stripe", "Stripe", "Payments, customers and invoices", "Stripe", "stripe.com", "money", "key", "dreamshift", null, tools = 25, icon = "/connectors/stripe.svg", // i18n-ignore: demo data
+            keys = listOf(demoKey("STRIPE_API_KEY", "Secret key", "Stripe › Developers › API keys; a restricted key is enough"))), // i18n-ignore: demo data
+        demoEntry("sentry", "Sentry", "Errors and performance", "Sentry", "sentry.io", "code", "oauth", "dreamshift", null, tools = 18, icon = "/connectors/sentry.svg"), // i18n-ignore: demo data
+        demoEntry("crm", "Example CRM", "The team’s customer records", "Example Inc.", "example.com", "sales", "key", "team", null, tools = 6, // i18n-ignore: demo data
+            keys = listOf(demoKey("CRM_API_KEY", "API key", "Example CRM › Settings › API"))), // i18n-ignore: demo data
+        demoEntry("com.example.weather/weather", "Weather", "Forecasts for any place", "Example Weather", "weather.example.com", "data", "none", "github", 2400, tools = 3), // i18n-ignore: demo data
+        demoEntry("com.example.maps/maps", "Maps", "Places and routes", "Example Maps", "maps.example.com", "data", "key", "github", 870, tools = 7, // i18n-ignore: demo data
+            keys = listOf(demoKey("MAPS_KEY", "API key", "Example Maps › Account › Keys")), vars = listOf(mapOf("name" to "REGION", "label" to "Region", "help" to "eu or us", "required" to true, "default" to "eu"))), // i18n-ignore: demo data
+        demoEntry("io.github.someone/notes", "Notes relay", "Notes from many apps", "someone", null, "work", "oauth", "registry", null, tools = 9), // i18n-ignore: demo data
+        demoEntry("io.example.relay/mail", "Mail relay", "Mail from several providers through one server", "Example Relay", "relay.example.net", "work", "oauth", "registry", null, tools = 11), // i18n-ignore: demo data
+    )
+
+    /** GET /api/connectors/catalog in the demo: the server's filters, facets and order on DEMO_CATALOG. */
+    private fun catalogDemo(s: State, path: String): String {
+        fun param(k: String) = path.substringAfter("?", "").split('&').firstOrNull { it.startsWith("$k=") }?.substringAfter('=')?.let { java.net.URLDecoder.decode(it, "UTF-8") }.orEmpty()
+        fun set(k: String) = param(k).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val q = param("q").trim().lowercase()
+        val sources = set("source"); val kinds = set("kind"); val cats = set("category")
+        fun facetOf(e: Map<String, Any?>) = e["source"] as String
+        @Suppress("UNCHECKED_CAST") fun kindOf(e: Map<String, Any?>) = (e["auth"] as Map<String, Any?>)["kind"] as String
+        @Suppress("UNCHECKED_CAST") fun connected(e: Map<String, Any?>): List<String> = when {
+            e["id"] in s.connected -> listOf(e["name"] as String)
+            e["id"] in listOf("linear", "github", "stripe") -> listOf(e["id"] as String)
+            else -> emptyList()
+        }
+        @Suppress("UNCHECKED_CAST") fun hit(e: Map<String, Any?>) = q.isEmpty() || listOf(e["title"], e["about"], (e["publisher"] as Map<String, Any?>)["name"], e["id"]).any { (it as? String)?.lowercase()?.contains(q) == true }
+        fun inSource(e: Map<String, Any?>) = if (sources.isEmpty()) q.isNotEmpty() || facetOf(e) != "registry" else facetOf(e) in sources
+        fun inKind(e: Map<String, Any?>) = kinds.isEmpty() || kindOf(e) in kinds
+        fun inCat(e: Map<String, Any?>) = cats.isEmpty() || e["category"] in cats
+        // The list is in the server's popularity order already: connected first, registry-only last.
+        fun tier(e: Map<String, Any?>) = when { connected(e).isNotEmpty() -> 0; facetOf(e) == "registry" -> 6; else -> 1 }
+        val all = DEMO_CATALOG.map { it + ("connected" to connected(it)) }
+        val rows = all.filter { hit(it) && inSource(it) && inKind(it) && inCat(it) }.sortedBy { tier(it) }
+        val facets = mapOf(
+            "source" to all.filter { hit(it) && inKind(it) && inCat(it) }.groupingBy { facetOf(it) }.eachCount(),
+            "kind" to all.filter { hit(it) && inSource(it) && inCat(it) }.groupingBy { kindOf(it) }.eachCount(),
+            "category" to all.filter { hit(it) && inSource(it) && inKind(it) }.groupingBy { it["category"] as String }.eachCount(),
+        )
+        return encode(mapOf("total" to rows.size, "facets" to facets, "entries" to rows, "next" to null, "indexing" to false))
+    }
     private fun logins(s: State, now: Long): String {
         fun iso(ago: Long) = java.time.Instant.ofEpochMilli(now - ago).toString()
         val stripe = mapOf("service" to "taskdesk", "name" to "STRIPE_API_KEY", "updatedAt" to iso(40 * 86_400_000L),
             "check" to mapOf("ok" to s.stripeKeyOk, "at" to iso(if (s.stripeKeyOk) 0 else 3_600_000L), "detail" to if (s.stripeKeyOk) null else "401 expired key"))
+        val connectors = if (!lists) listOf(
+            mapOf("name" to "github", "kind" to "oauth", "state" to "ok", "canLogin" to true, "group" to "login", "refreshedAt" to iso(2 * 3_600_000L)),
+            mapOf("name" to "linear", "kind" to "oauth", "state" to "ok", "canLogin" to true, "group" to "login", "refreshedAt" to iso(26 * 3_600_000L)),
+            mapOf("name" to "stripe", "kind" to "key", "state" to "ok", "canLogin" to false, "group" to "key", "keys" to listOf("taskdesk/STRIPE_API_KEY")),
+            mapOf("name" to "google-work", "kind" to "google", "state" to "ok", "canLogin" to true, "group" to "account", "email" to "alice@example.com"),
+            mapOf("name" to "playwright", "kind" to "local", "state" to "ok", "canLogin" to false, "group" to "server"),
+        ) else listOf(
+            mapOf("name" to "google-work", "kind" to "google", "state" to "ok", "canLogin" to true, "group" to "login", "email" to "alice@example.com", "refreshedAt" to iso(2 * 3_600_000L), "level" to "free", "levels" to listOf("free", "approval", "never")),
+            mapOf("name" to "stripe", "kind" to "key", "state" to "ok", "canLogin" to false, "group" to "key", "keys" to listOf("taskdesk/STRIPE_API_KEY"), "level" to "approval", "sealed" to true, "levels" to listOf("free", "approval", "never")),
+            mapOf("name" to "github", "kind" to "oauth", "state" to "ok", "canLogin" to true, "group" to "login", "refreshedAt" to iso(2 * 3_600_000L), "level" to "free", "levels" to listOf("free", "approval", "never")),
+            mapOf("name" to "sentry", "kind" to "mcp", "state" to "ok", "canLogin" to false, "group" to "key", "keys" to listOf("taskdesk/SENTRY_TOKEN"), "level" to "never", "levels" to listOf("free", "approval", "never")),
+            mapOf("name" to "notion", "kind" to "oauth", "state" to "error", "error" to "notion: the refresh token was revoked", "canLogin" to true, "group" to "login", "level" to "free"),
+        )
+        val secrets = if (!lists) listOf(stripe, mapOf("service" to "taskdesk", "name" to "CLOUDFLARE_API_TOKEN", "updatedAt" to iso(9 * 86_400_000L),
+            "check" to mapOf("ok" to true, "at" to iso(5 * 3_600_000L))))
+        else listOf(
+            mapOf("service" to "taskdesk", "name" to "STRIPE_API_KEY", "updatedAt" to iso(9 * 86_400_000L), "check" to mapOf("ok" to true, "at" to iso(3_600_000L))),
+            mapOf("service" to "taskdesk", "name" to "SENTRY_TOKEN", "level" to "approval", "updatedAt" to iso(30 * 86_400_000L)),
+        )
+        val broken = if (!lists) (if (s.stripeKeyOk) emptyList<Any>() else listOf(mapOf("kind" to "secret", "id" to "secret:taskdesk/STRIPE_API_KEY", "name" to "STRIPE_API_KEY", "reason" to "The key check failed: 401 expired key")))
+        else listOf(mapOf("kind" to "connector", "id" to "connector:notion", "name" to "notion", "reason" to "Sign-in broken: the refresh token was revoked"))
         return encode(mapOf(
             "available" to true,
-            "connectors" to listOf(
-                mapOf("name" to "github", "kind" to "oauth", "state" to "ok", "canLogin" to true, "group" to "login", "refreshedAt" to iso(2 * 3_600_000L)),
-                mapOf("name" to "linear", "kind" to "oauth", "state" to "ok", "canLogin" to true, "group" to "login", "refreshedAt" to iso(26 * 3_600_000L)),
-                mapOf("name" to "stripe", "kind" to "key", "state" to "ok", "canLogin" to false, "group" to "key", "keys" to listOf("taskdesk/STRIPE_API_KEY")),
-                mapOf("name" to "google-work", "kind" to "google", "state" to "ok", "canLogin" to true, "group" to "account", "email" to "alice@example.com"),
-                mapOf("name" to "playwright", "kind" to "local", "state" to "ok", "canLogin" to false, "group" to "server"),
-            ),
-            "secrets" to listOf(stripe, mapOf("service" to "taskdesk", "name" to "CLOUDFLARE_API_TOKEN", "updatedAt" to iso(9 * 86_400_000L),
-                "check" to mapOf("ok" to true, "at" to iso(5 * 3_600_000L)))),
-            "broken" to if (s.stripeKeyOk) emptyList<Any>() else listOf(mapOf("kind" to "secret", "id" to "secret:taskdesk/STRIPE_API_KEY", "name" to "STRIPE_API_KEY", "reason" to "The key check failed: 401 expired key")),
-            // Connect a service (server/routes/logins.ts `catalogFor`): the catalog's popular services.
-            "catalog" to listOf(
-                mapOf("id" to "google", "title" to "Google Workspace", "about" to "Gmail, Calendar, Drive, Docs, Sheets", "connected" to "google-work"),
-                mapOf("id" to "ms365", "title" to "Microsoft 365", "about" to "Outlook mail and calendar, OneDrive, To Do", "connected" to null),
-                mapOf("id" to "slack", "title" to "Slack", "about" to "Read, search and post messages as you", "connected" to null),
-                mapOf("id" to "notion", "title" to "Notion", "about" to "Search, read and edit pages and databases", "connected" to null),
-                mapOf("id" to "github", "title" to "GitHub", "about" to "Repos, issues, pull requests and Actions", "connected" to "github"),
-                mapOf("id" to "linear", "title" to "Linear", "about" to "Issues, projects and cycles", "connected" to "linear"),
-                mapOf("id" to "hubspot", "title" to "HubSpot", "about" to "Contacts, deals and companies", "connected" to null),
-            ),
+            "connectors" to connectors,
+            "secrets" to secrets,
+            "broken" to broken,
         ))
+    }
+
+    private fun secretsDemo(now: Long): String {
+        fun row(name: String, title: String, part: String, level: String, used: List<Map<String, Any?>>, check: Map<String, Any?>?, checkable: Boolean = true) = buildMap<String, Any?> {
+            put("name", name); put("service", "taskdesk"); put("title", title); put("part", part); put("level", level)
+            put("usedBy", used); put("checkable", checkable); put("updatedAt", now - 86_400_000L)
+            if (check != null) put("check", check)
+        }
+        return encode(mapOf("secrets" to listOf(
+            row("OPENAI_API_KEY", "OpenAI", "needs", "free", listOf(mapOf("kind" to "provider", "label" to "OpenAI model provider", "id" to "openai")),
+                mapOf("ok" to false, "at" to (now - 7_200_000L), "detail" to "401: the key was revoked")),
+            row("STRIPE_API_KEY", "Stripe", "used", "free", listOf(mapOf("kind" to "connector", "label" to "stripe connector", "id" to "stripe")),
+                mapOf("ok" to true, "at" to (now - 3_600_000L))),
+            row("SENTRY_TOKEN", "Sentry", "used", "approval", listOf(mapOf("kind" to "connector", "label" to "sentry connector", "id" to "sentry"), mapOf("kind" to "agent", "label" to "Release agent")), null),
+            row("DEPLOY_SSH_KEY", "DEPLOY_SSH_KEY", "agents", "never", emptyList(), null, checkable = false),
+        ), "devices" to true))
+    }
+
+    private fun macDemo(now: Long): String = encode(mapOf(
+        "side" to "server",
+        "paired" to mapOf("name" to "alice-mbp", "label" to "Alice's MacBook Pro"),
+        "online" to true, "host" to "alice-mbp", "label" to "Alice's MacBook Pro",
+        "macs" to listOf(
+            mapOf("id" to "m1", "platform" to "mac", "name" to "alice-mbp", "label" to "Alice's MacBook Pro", "online" to true, "primary" to true, "since" to (now - 3 * 3_600_000L).toDouble(), "info" to mapOf("cpuPct" to 23.0)),
+            mapOf("id" to "m2", "platform" to "windows", "name" to "studio-pc", "label" to "Studio PC", "online" to true, "primary" to false, "info" to mapOf("cpuPct" to 61.0)),
+            mapOf("id" to "m3", "platform" to "linux", "name" to "lab", "label" to "Lab workstation", "online" to false, "primary" to false),
+        ),
+    ))
+
+    private fun passwordsDemo(): String = encode(mapOf(
+        "available" to true, "phone" to true,
+        "computers" to listOf(
+            mapOf("publicKey" to "k1", "host" to "alice-mbp", "label" to "Alice's MacBook Pro", "mac" to "m1", "online" to true, "linked" to true, "toShare" to 0, "platform" to "mac"),
+            mapOf("publicKey" to "k2", "host" to "studio-pc", "label" to "Studio PC", "mac" to "m2", "online" to true, "linked" to true, "toShare" to 2, "platform" to "windows"),
+            mapOf("publicKey" to "k3", "host" to "lab", "label" to "Lab workstation", "online" to false, "linked" to false, "toShare" to 0, "platform" to "linux"),
+        ),
+        "toSetUp" to emptyList<Any>(), "anyComputer" to true,
+        "connected" to listOf(mapOf("slug" to "op-work", "name" to "Work", "manager" to "onepassword", "tier" to "free", "items" to 48)),
+        // The Connect dialogs' Step by step (server/pwguides.ts), from web/demo.json.
+        "connectGuides" to sample()["connectGuides"],
+    ))
+
+    private fun ownVaultsDemo(): List<Map<String, Any?>> {
+        fun item(i: Int, kind: String) = mapOf("id" to "$kind$i", "kind" to kind, "title" to "$kind $i", "urls" to emptyList<String>(), "hosts" to emptyList<String>(), "updatedAt" to 0, "archived" to false, "fields" to emptyMap<String, Any>())
+        fun items(l: Int, c: Int, n: Int) = (0 until l).map { item(it, "login") } + (0 until c).map { item(it, "card") } + (0 until n).map { item(it, "note") }
+        val keep = mapOf("v" to 1, "epk" to "", "box" to "", "kid" to "")
+        return listOf(
+            mapOf("slug" to "personal", "name" to "Personal", "level" to "approval", "publicKey" to "", "keep" to keep, "items" to items(24, 2, 5)),
+            mapOf("slug" to "shared", "name" to "Shared with agents", "level" to "free", "publicKey" to "", "keep" to keep, "items" to items(12, 0, 1), "from" to mapOf("vault" to "op-work", "sync" to true, "at" to 0)),
+            mapOf("slug" to "private", "name" to "Private notes", "level" to "never", "publicKey" to "", "keep" to keep, "items" to items(0, 0, 9)),
+        )
     }
     private fun model(provider: String, id: String, label: String) = mapOf("provider" to provider, "id" to id, "label" to label)
 

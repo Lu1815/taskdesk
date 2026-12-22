@@ -183,6 +183,18 @@ for (const sh of [...shells, 'sh']) {
     assert.deepEqual(n.result, { kind: 'clean', untracked: 1, others: 3 });
   });
 
+  test(`${sh}: another task's gone folder in the same checkout still marks the checkout as shared`, () => {
+    const { dir, origin } = repo();
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'base\n');
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'b'); git(dir, 'push', '-q');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'mine\n');
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'theirs\n');
+    const [r] = runAll(new Map([[dir, [path.join(dir, 'a.txt')]]]), [path.join(dir, 'gone', 'sub')], 'sh-gone', sh);
+    assert.equal(r.result.kind, 'pushed');
+    assert.equal(r.result.others, 1);
+    assert.equal(git(origin, 'show', `${r.result.branch}:b.txt`), 'base');
+  });
+
   test(`${sh}: a shared folder's commits ahead go to a wip branch, never to the branch itself`, () => {
     const { dir, origin } = repo();
     git(dir, 'checkout', '-q', '-b', 'feat');
@@ -206,6 +218,7 @@ test('worktrees a command adds', () => {
   assert.deepEqual(worktreeAdds('git worktree add ../repo-slug -b slug origin/master', '/Users/a/Source/repo'), ['/Users/a/Source/repo-slug']);
   assert.deepEqual(worktreeAdds('cd ~/Source/repo && git fetch && git worktree add -q -b x "../repo two" main', '/Users/a/x'), ['/Users/a/Source/repo two']);
   assert.deepEqual(worktreeAdds('git -C /srv/r worktree add --detach wt; git worktree list', '/tmp'), ['/srv/r/wt']);
+  assert.deepEqual(worktreeAdds('git -C /srv/r -C packages/app worktree add ../wt', '/tmp'), ['/srv/r/packages/wt']);
   assert.deepEqual(worktreeAdds('git worktree add "$WT"', '/tmp'), [], 'a variable is not followed');
   assert.deepEqual(worktreeAdds('git status', '/tmp'), []);
 });

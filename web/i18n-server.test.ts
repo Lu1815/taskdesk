@@ -1,14 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DE_SERVER } from './i18n/de/server.ts';
+import { ES_SERVER } from './i18n/es/server.ts';
+import { FR_SERVER } from './i18n/fr/server.ts';
 import { serverTextIn, templateOf } from './i18n/server.ts';
 
 const marks = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort().join(',');
 
-test('every server text has German that keeps its placeholders', () => {
+test('every server text has German, Spanish and French that keep their placeholders', () => {
   for (const [en, de] of Object.entries(DE_SERVER)) {
     assert.ok(de.trim(), en);
     assert.equal(marks(de), marks(en), en);
+    const es = ES_SERVER[en];
+    assert.ok(es && es.trim(), `missing Spanish server text: ${en}`);
+    assert.equal(marks(es), marks(en), `Spanish placeholder mismatch: ${en}`);
+    const fr = FR_SERVER[en];
+    assert.ok(fr && fr.trim(), `missing French server text: ${en}`);
+    assert.equal(marks(fr), marks(en), `French placeholder mismatch: ${en}`);
   }
 });
 
@@ -39,6 +47,21 @@ test('English passes through unchanged, unknown text too', () => {
 });
 
 test('German: exact texts, templates and translated parts', () => {
+  // Four rows of a chat: an approval request that ran out (its label is translated too), a webhook, a Bot's limit, a report.
+  assert.equal(serverTextIn('de', 'Approval request expired: Use your Mac?'), 'Freigabe-Anfrage abgelaufen: Deinen Mac nutzen?');
+  assert.equal(serverTextIn('de', 'Incoming webhook “GitHub”'), 'Eingehender Webhook „GitHub“');
+  assert.equal(serverTextIn('de', 'Scheduled runs paused: AI usage limit (80% of subscription) reached'), 'Geplante Läufe pausiert: KI-Nutzungslimit (80 % des Abos) erreicht');
+  assert.equal(serverTextIn('de', 'Scheduled runs paused: AI usage limit ($50 actual spend) reached'), 'Geplante Läufe pausiert: KI-Nutzungslimit (50 $ tatsächliche Ausgaben) erreicht');
+  assert.equal(serverTextIn('de', 'Reported to Dreamshift: bahn.de blocks the server browser'), 'An Dreamshift gemeldet: bahn.de blockiert den Server-Browser');
+  // A Bot's level or budget card answered (routes/tasks.ts): kept, kept because an old card asked for less, or raised. The level's name is translated too.
+  assert.equal(serverTextIn('de', 'Level stays 1 (Draft & ask)'), 'Stufe bleibt bei 1 (Entwerfen und fragen)');
+  assert.equal(serverTextIn('de', 'Level stays 3 (the card asked for 2)'), 'Stufe bleibt bei 3 (die Karte bat um 2)');
+  assert.equal(serverTextIn('de', 'Budget stays $200/month (the card asked for $100/month)'), 'Budget bleibt bei $200/Monat (die Karte bat um $100/Monat)');
+  assert.equal(serverTextIn('de', 'Bot changed: level 2 (Act safely, approved)'), 'Bot geändert: Stufe 2 (Sicher handeln, freigegeben)');
+  // A text an agent put into the clipboard (clipboard.ts clipRow): where it waits or went, then where it was copied. The text's own start stays as it is.
+  assert.equal(serverTextIn('de', 'Clipboard: Copy waits in a notification: A lo… (27 characters)'), 'Zwischenablage: „Kopieren“ wartet in einer Benachrichtigung: A lo… (27 Zeichen)');
+  assert.equal(serverTextIn('de', 'Clipboard: sent to the desktop app: Push command: git … (29 characters)'), 'Zwischenablage: an die Desktop-App gesendet: Push command: git … (29 Zeichen)');
+  assert.equal(serverTextIn('de', 'Copied to your clipboard on the iPhone: ••• (1 character)'), 'Auf dem iPhone in deine Zwischenablage kopiert: ••• (1 Zeichen)');
   assert.equal(serverTextIn('de', 'Archived'), 'Archiviert');
   assert.equal(serverTextIn('de', 'Orchestrator failed: no answer'), 'Orchestrator fehlgeschlagen: no answer');
   assert.equal(serverTextIn('de', 'Moved to server-1'), 'Verschoben nach server-1');
@@ -59,6 +82,12 @@ test('German: exact texts, templates and translated parts', () => {
   assert.equal(serverTextIn('de', 'Use api.stripe.com?'), 'api.stripe.com nutzen?');
   assert.equal(serverTextIn('de', 'Release: needs a fix · read only, 15 min'), 'Release: needs a fix · nur lesen, 15 Min.');
   assert.equal(serverTextIn('de', 'Release: needs a fix · read and write, 15 min'), 'Release: needs a fix · lesen und schreiben, 15 Min.');
+  // The chat lines of a task moved from the computer to the server (routes/joinhandover.ts, movedsignin.ts).
+  assert.equal(serverTextIn('de', 'Moved over from Mac mini: the chat so far came along'), 'Von Mac mini hierher verschoben: der bisherige Chat ist mitgekommen');
+  assert.equal(serverTextIn('de', 'GitHub sign-in did not start: spawn taskdesk ENOENT'), 'GitHub-Anmeldung nicht gestartet: spawn taskdesk ENOENT');
+  // The reasoning level and Automatic's mode picked in the reply box (server/routes/tasks.ts), with the value translated too.
+  assert.equal(serverTextIn('de', 'Reasoning: High'), 'Denkaufwand: Hoch');
+  assert.equal(serverTextIn('de', 'Automatic: Economy from the next message'), 'Automatisch: Sparsam ab der nächsten Nachricht');
   // The push of a text an agent put into the clipboard (server/clipsend.ts).
   assert.equal(serverTextIn('de', 'Copy: Wifi password'), 'Kopieren: Wifi password');
   assert.equal(serverTextIn('de', 'Tap Copy to put the text into your clipboard. hunt… (24 characters)'), 'Tippe auf „Kopieren“, um den Text in deine Zwischenablage zu legen. hunt… (24 Zeichen)');
@@ -75,6 +104,15 @@ test('German: exact texts, templates and translated parts', () => {
   );
 });
 
+test('Spanish owned device names keep their brand casing: iPhone stays iPhone, not IPhone', () => {
+  assert.equal(serverTextIn('es', "Moved to Alex's iPhone 17"), 'Movido a iPhone 17 de Alex');
+  assert.equal(serverTextIn('es', "Moved to Bea's iPhone 17 (2)"), 'Movido a iPhone 17 de Bea (2)');
+  assert.equal(serverTextIn('es', "Moved to Alex's iPhone"), 'Movido a iPhone de Alex');
+  assert.equal(serverTextIn('es', "Moved to Bea's Android phone"), 'Movido a Móvil Android de Bea');
+  assert.equal(serverTextIn('es', "Moved to Alice's server"), 'Movido a Servidor de Alice');
+  assert.equal(serverTextIn('es', "Moved to Anna's computer"), 'Movido a Ordenador de Anna');
+});
+
 test('the server\'s and a device\'s default name in a server text is German as the server names them: "Max\' Server" after s, ß, x, z', () => {
   assert.equal(serverTextIn('de', "Max's server"), "Max' Server");
   assert.equal(serverTextIn('de', "Moved to Felix's server"), "Verschoben nach Felix' Server");
@@ -83,4 +121,11 @@ test('the server\'s and a device\'s default name in a server text is German as t
   // The devices are named with the same rule (server/devicename.ts).
   assert.equal(serverTextIn('de', "Moved to Alex's MacBook Pro"), "Verschoben nach Alex' MacBook Pro");
   assert.equal(serverTextIn('de', "Moved to Bea's Windows PC (2)"), 'Verschoben nach Beas Windows-PC (2)');
+});
+
+test('French: server texts translate and unknown text stays English', () => {
+  assert.equal(serverTextIn('fr', 'Done'), 'Terminé');
+  assert.equal(serverTextIn('fr', 'Archived'), 'Archivé');
+  assert.equal(serverTextIn('fr', 'Moved to server-1'), 'Déplacé vers server-1');
+  assert.equal(serverTextIn('fr', 'Something an agent wrote'), 'Something an agent wrote');
 });

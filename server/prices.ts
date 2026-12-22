@@ -21,9 +21,9 @@ const p = (i: number, o: number, cr: number, cw: number, c1: number): Price => (
 const BUILTIN: [RegExp, Price][] = [
   [/fable-5-2|mythos-5-2/, p(8, 40, 0.2, 10, 16)],
   [/fable|mythos/, p(10, 50, 1, 12.5, 20)],
-  [/opus-5-5/, p(4, 20, 0.2, 5, 8)],
+  [/opus-5-[56]/, p(4, 20, 0.2, 5, 8)],
   [/opus/, p(5, 25, 0.5, 6.25, 10)],
-  [/sonnet-5-5/, p(2, 10, 0.1, 2.5, 4)],
+  [/sonnet-5-[56]/, p(2, 10, 0.1, 2.5, 4)],
   [/sonnet-5/, p(2, 10, 0.2, 2.5, 4)],
   [/sonnet/, p(3, 15, 0.3, 3.75, 6)],
   [/haiku-5-5/, p(0.1, 0.5, 0.01, 0.125, 0.2)],
@@ -79,6 +79,19 @@ export function candidates(model: string): string[] {
 /** The price of a model: from the list, else (Claude only) the built-in table; null when nobody lists it. */
 export function priceIn(list: PriceList | null, model: string): ModelPrice | null {
   if (!model) return null;
+  // Usage pages and the Bots list price tens of thousands of rows with a handful of models: look each model up once
+  // per list (a new list is a new object, so a refresh starts over).
+  let memo = lookups.get(list ?? NO_LIST);
+  if (!memo) lookups.set(list ?? NO_LIST, (memo = new Map()));
+  if (memo.has(model)) return memo.get(model)!;
+  const hit = lookup(list, model);
+  memo.set(model, hit);
+  return hit;
+}
+const NO_LIST = {};
+const lookups = new WeakMap<object, Map<string, ModelPrice | null>>();
+
+function lookup(list: PriceList | null, model: string): ModelPrice | null {
   for (const c of candidates(model)) {
     const hit = list?.models[c];
     if (hit) return hit;

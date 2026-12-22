@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// design-lint: keeps every screen of Taskdesk on the design system (docs/ui.md).
+// design-lint: keeps every screen of Dreamshift on the design system (docs/ui.md).
 // It reads the web UI (web/**/*.tsx, web/styles.css, web/css/*.css, web/index.html), the phone apps (ios/**/*.swift,
 // android/**/*.kt) and the desktop app's own pages (electron/*.cjs, *.html; there only `spinner`) and reports values that bypass the tokens and shared parts:
 //
@@ -8,6 +8,10 @@
 //   radius-raw      a CSS border-radius in px that is not a var(--radius-*) token (0, 50 %, 999px pills are fine)
 //   z-index-raw     a CSS z-index of 10 or more instead of a var(--z-*) layer (0-9 order things inside one part)
 //   inline-style    a React style={{…}} with a fixed color, size, radius or layer (dynamic values are fine)
+//   icon-text       a standalone text glyph used as an icon instead of an accessible platform symbol
+//   icon-size       an off-scale inline symbol, or a compressed Material icon button
+//   icon-offset     hand-adjusted vertical positioning next to text
+//   part-raw        a small filled circle or a platform filter chip outside the shared phone parts
 //   svg-inline      an <svg> outside web/icons.tsx and the brand logo files
 //   dialog-raw      role="dialog" outside the shared parts (web/ui.tsx, web/ui/)
 //   menu-raw        role="menu" outside the shared parts: a popover menu of its own instead of <Menu>
@@ -42,6 +46,10 @@
 //                   or `ToolbarItem`, where iOS 26 already wraps every item in Liquid Glass chrome and a filled style
 //                   draws a button inside a pill; Android: `Button`/`FilledTonalButton`/`ElevatedButton`/`OutlinedButton`
 //                   inside `TopAppBar`/`ColumnPage` `actions`, where `TextButton`/`IconButton` belong)
+//   ink-raw         a hand-made primary (ink) button on the phones: iPhone `.background(Palette.ink, in: RoundedRectangle|Capsule…)`
+//                   outside Theme.swift (use InkButtonStyle in content, a plain ToolbarItem in the navigation bar);
+//                   Android `ButtonDefaults.buttonColors(containerColor = p.ink …)` (a page's add goes into the top bar's
+//                   `actions` as an IconButton/TextButton; Material's own Button already takes the ink as its primary)
 //   toggle-hover    a :hover rule on a toggle (.chip-btn, [aria-pressed]) that does not leave the pressed one out
 //                   (:not(.on) / :not([aria-pressed=true])): the hover face must never make an off toggle look on
 //
@@ -74,6 +82,8 @@ export const EXEMPT = {
   'btn-class': [/^web\/ui\.tsx$/, /^web\/ui\//],
   'button-raw': [/^web\/ui\.tsx$/, /^web\/ui\//, /^web\/surface\.tsx$/],
   'control-raw': [/^web\/ui\.tsx$/, /^web\/ui\//, /^web\/surface\.tsx$/, /^web\/components\/ui\//],
+  'part-raw': [/\/Parts\.(swift|kt)$/],
+  'ink-raw': [/\/Theme\.swift$/],
   'part-class': [/^web\/ui\.tsx$/, /^web\/ui\//, /^web\/DesignGallery\.tsx$/],
 }
 
@@ -164,6 +174,8 @@ export function slowSelector(list) {
   })
 }
 
+/** An iPhone accessibility label given as a Text: `.accessibilityLabel(Text(tr("…")))`. */
+const SWIFT_A11Y_LABEL = /\.accessibilityLabel\(\s*Text\(\s*tr\(\s*"[^"]*"\s*\)\s*\)\s*\)/g
 /** A plain Text of a phone app that says it waits ("Loading…", "Connecting…"): it must shimmer (ShimmerText). */
 const PHONE_WAIT_TEXT = /\bText\(\s*tr\(\s*"(?:Loading|Searching|Checking|Connecting|Starting|Fetching)[^"]*…"/
 
@@ -207,6 +219,7 @@ export function lintText(file, text, defined = null) {
     if (defined && (kind === 'css' || kind === 'tsx')) {
       for (const m of l.matchAll(/(?:var\(\s*|[\w\]]-\()(--[\w-]+)/g)) if (!m[1].startsWith('--radix-') && !m[1].startsWith('--tw-') && !defined.has(m[1])) { hit('token-unknown', i); break }
     }
+    if ((kind === 'swift' || kind === 'kt') && /\bText\(\s*"[✓✔✗✕×▾▸◐○⚡✦✨🤖📎→↗]\uFE0F?"/u.test(l)) hit('icon-text', i)
     if (kind === 'css') {
       if (roots.has(i)) return
       // url(#id) and data: images are not colors.
@@ -238,6 +251,8 @@ export function lintText(file, text, defined = null) {
       if (selectInLabel) hit('select-in-label', i)
       if (HEX.test(l.replace(/href=["'][^"']*["']|#\/[\w/-]+|url\(#[^)]*\)/g, '')) || CSS_FN_COLOR.test(l)) hit('color-raw', i)
       if (/style=\{\{/.test(l) && INLINE_STYLE.test(l.slice(l.indexOf('style={{')))) hit('inline-style', i)
+      if (/<(?:span|button|i|b|div|strong|a)\b[^>]*>\s*[✓✔✗✕×▾▸◐○⚡✦✨🤖📎→↗]\uFE0F?\s*<\//u.test(l)) hit('icon-text', i)
+      if (/<I\.\w+\b[^>]*\bsize=\{(?!12\}|16\}|20\})\d+\}/.test(l)) hit('icon-size', i)
       if (/<svg[\s>]/.test(l)) hit('svg-inline', i)
       if (/role=["']dialog["']/.test(l)) hit('dialog-raw', i)
       if (/className=["'`{][^"'`}]*\bspin\b/.test(l) || /<Spinner\b/.test(l)) hit('spinner', i)
@@ -258,19 +273,33 @@ export function lintText(file, text, defined = null) {
         const cls = /className=(\{[^}]*\}|["'][^"']*["'])/.exec(tag)
         if (cls && !/(?:^|[\s"'`{])(?:btn|icon-btn)(?=[\s"'`$}])/.test(cls[1])) hit('button-raw', i)
       }
-      if (/className=(?:["']|\{\s*`|\{\s*["'])(?:[^"'`]*\s)?(count|badge|notice|field-error|dot|progress|empty|seg|chip-btn|menu|menu-sep|side-row)(?=[\s"'`$])/.test(l)) hit('part-class', i)
+      if (/className=(?:["']|\{\s*`|\{\s*["'])(?:[^"'`]*\s)?(count|badge|smark|notice|field-error|dot|progress|empty|seg|chip-btn|menu|menu-sep|side-row)(?=[\s"'`$])/.test(l)) hit('part-class', i)
     } else if (kind === 'page') {
       // The desktop app's own pages and web/index.html (their CSS sits in a template string): only the loading rule.
       if (/rotate\(\s*(?:360deg|1turn)\s*\)/.test(l)) hit('spinner', i)
       if (/\.(?:skeleton-rows|skeleton-lines|skeleton-line|skeleton-drawer|skel-line|skel-bar)\b/.test(l)) hit('skeleton-legacy', i)
     } else if (kind === 'swift') {
+      if (/\bImage\(systemName:/.test(l)) {
+        if (/\.font\(\.system\(size:\s*(?:[89]|1\d|2[0-2])(?:\.\d+)?[,)]/.test(l)) hit('icon-size', i)
+        if (/\.(?:padding\(\.top,|offset\(y:)\s*-?[1-4](?:\.5)?\)/.test(l)) hit('icon-offset', i)
+      }
+      if (/\bCircle\(\)\.fill\(.*\.frame\(width:\s*([5-9]|10),\s*height:\s*\1\)/.test(l)) hit('part-raw', i)
       if (SWIFT_COLOR.test(l)) hit('color-raw', i)
       if (/\.borderedProminent\b/.test(l)) hit('prominent-raw', i)
       if (swiftToolbar.has(i) && /\.buttonStyle\s*\(/.test(l)) hit('toolbar-button', i)
+      if (/\.background\(\s*Palette\.ink\b(?:\.opacity\([^)]*\))?\s*,\s*in:\s*(?:RoundedRectangle|Capsule)\b/.test(l)) hit('ink-raw', i)
       // Waiting is a shimmer on the phones too (Loading.swift): no indeterminate ProgressView, no plain "Loading…".
       if (/\bProgressView\b(?!\s*\(\s*value\s*:)/.test(l) && !/\bstruct\s+ProgressView\b/.test(l)) hit('spinner', i)
-      if (PHONE_WAIT_TEXT.test(l) && !/shimmer|ShimmerText|\.busy\(/.test(l)) hit('loading-static', i)
+      // A skeleton's VoiceOver name (`.accessibilityLabel(Text(tr("Loading…")))`) is read, not shown: not a static text.
+      if (PHONE_WAIT_TEXT.test(l.replace(SWIFT_A11Y_LABEL, '')) && !/shimmer|ShimmerText|\.busy\(/.test(l)) hit('loading-static', i)
     } else if (kind === 'kt') {
+      if (/\bIcon\(/.test(l)) {
+        if (/\bIcon\([^;]*?\.size\((?!16\.dp|20\.dp|24\.dp)(?:[89]|1\d|2[0-6])\.dp\)/.test(l)) hit('icon-size', i)
+        if (/\.padding\(top\s*=\s*[1-4]\.dp\)/.test(l)) hit('icon-offset', i)
+      }
+      if (/\bIconButton\(.*?Modifier\.size\([123]\d\.dp\)(?=[^{}]*(?:\)\s*\{|$))/.test(l)) hit('icon-size', i)
+      if (/\bbuttonColors\(\s*containerColor\s*=\s*(?:p|LocalPalette\.current)\.ink\b/.test(l)) hit('ink-raw', i)
+      if (/\b(?:FilterChip|AssistChip|SuggestionChip)\(|\.size\((?:[5-9]|10)\.dp\)\.background\([^;]*,\s*CircleShape\)/.test(l)) hit('part-raw', i)
       if (KT_COLOR.test(l)) hit('color-raw', i)
       if (ktTopActions.has(i) && /\b(?:Button|FilledTonalButton|ElevatedButton|OutlinedButton)\s*\(/.test(l)) hit('toolbar-button', i)
       // Waiting is a shimmer on the phones too (Loading.kt): no indeterminate progress indicator, no plain "Loading…".
@@ -278,6 +307,26 @@ export function lintText(file, text, defined = null) {
       if (PHONE_WAIT_TEXT.test(l) && !/shimmer|ShimmerText|\.busy\(/.test(l)) hit('loading-static', i)
     }
   })
+  if (kind === 'css') {
+    // Match whole rule bodies, including wrapped declarations and rules inside media queries.
+    // Avoid counting the size of the container or an adjacent rule as an icon size.
+    const css = lines.join('\n')
+    let line = 0, pos = 0
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!m[1].split(',').some(sel => /(?:^|[\s>+~])svg(?:[.:#\[][^\s>+~]*)?\s*$/.test(sel))) continue
+      const body = m[2], absolute = /position\s*:\s*absolute\b/.test(body)
+      for (const decl of body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
+        const [, prop, value] = decl
+        const size = /^(width|height)$/.test(prop) && /^(?!12px|16px|20px)(?:[89]|1\d|2[0-6])(?:\.\d+)?px\b/.test(value)
+        const offset = !absolute && ((/^(margin-top|vertical-align|top)$/.test(prop) && /^-?[1-4](?:\.5)?px\b/.test(value)) ||
+          (prop === 'transform' && /translateY\(\s*-?[1-4](?:\.5)?px\)/.test(value)))
+        if (!size && !offset) continue
+        const start = m.index + m[1].length + 1 + decl.index + decl[0].indexOf(prop)
+        for (; pos < start; pos++) if (css[pos] === '\n') line++
+        hit(size ? 'icon-size' : 'icon-offset', line)
+      }
+    }
+  }
   if (file === 'web/styles.css') {
     const seen = new Set()
     for (const r of topRules(lines)) if (!seen.has(r.line)) { seen.add(r.line); hit('styles-rule', r.line) }
@@ -419,6 +468,25 @@ export function effectiveBaseline(baseline, baseCounts) {
   return out
 }
 
+/** The base commit's counts under today's file names: a file renamed since the base (git's rename detection, as
+ *  `git diff -M` shows it) keeps its count, so moving a folder is not new drift. `renames` maps old path → new path. */
+export function followRenames(baseCounts, renames) {
+  if (!baseCounts) return baseCounts
+  const out = {}
+  for (const [f, rules] of Object.entries(baseCounts)) out[renames[f] ?? f] = rules
+  return out
+}
+
+/** Files renamed between `ref` and the working tree: old path → new path. */
+export function renamesSince(ref, root = ROOT) {
+  let raw = ''
+  try { raw = execFileSync('git', ['-C', root, 'diff', '--name-status', '-M', '--diff-filter=R', '-z', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }) }
+  catch { return {} }
+  const parts = raw.split('\0'), out = {}
+  for (let i = 0; i + 2 < parts.length; i += 3) if (parts[i].startsWith('R')) out[parts[i + 1]] = parts[i + 2]
+  return out
+}
+
 /** Resolve the git base commit for ratcheting: explicit `--base <ref>`, else merge-base with origin/master, else HEAD. */
 export function resolveBaseRef(argv, root = ROOT) {
   const git = (...args) => {
@@ -472,7 +540,7 @@ function main(argv) {
   const baseRef = resolveBaseRef(argv)
   let baseCounts = null
   if (baseRef) {
-    try { baseCounts = countAllAtRef(baseRef).counts } catch { /* shallow or unreadable base: fall back to baseline file */ }
+    try { baseCounts = followRenames(countAllAtRef(baseRef).counts, renamesSince(baseRef)) } catch { /* shallow or unreadable base: fall back to baseline file */ }
   }
   const cap = effectiveBaseline(baseline, baseCounts)
   const { up } = compare(counts, cap)

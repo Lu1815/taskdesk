@@ -6,7 +6,7 @@
 // entry here. Tested in undoapi.test.ts.
 // The texts are thunks (`() => t("…")`): translated at the click in the person's language, never at import time.
 
-import { recordCant, record, history, type UndoStep } from "./undo.ts";
+import { recordCant, record, history, pendingWhile, type UndoStep } from "./undo.ts";
 import { t } from "./i18n.ts";
 
 type Fn = (...a: never[]) => Promise<unknown>;
@@ -105,8 +105,9 @@ export const UNDO_TABLE: Record<string, Entry> = {
       return back ? () => api.setupItem(...([a[0], back] as never[])) : null;
     },
   },
-  githubStarNow: { what: () => t("Starred Taskdesk on GitHub"), why: () => t("Unstar it on GitHub.") },
+  githubStarNow: { what: () => t("Starred Dreamshift on GitHub"), why: () => t("Unstar it on GitHub.") },
   githubStarDismiss: { what: () => t("Closed the GitHub star prompt"), why: () => t("It is not shown again.") },
+  meshSwitchSeen: { what: () => t("Closed the Dreamshift network notice"), why: () => t("It is not shown again.") },
   // Places and providers
   addPlace: {
     what: () => t("Added a place"),
@@ -128,9 +129,14 @@ export const UNDO_TABLE: Record<string, Entry> = {
   providerKey: { what: () => t("Saved a provider key"), why: SECRET },
   setProviderKey: { what: () => t("Saved a provider key"), why: SECRET },
   providerLogin: { what: () => t("Signed in to a provider"), why: SECRET },
+  providerLoginCode: { what: () => t("Sent the sign-in code"), why: SECRET },
+  codexLoginStart: { what: () => t("Signed in to a provider"), why: SECRET },
+  codexLoginCallback: { what: () => t("Sent the sign-in code"), why: SECRET },
+  codexLoginCancel: { what: () => t("Cancelled ChatGPT sign-in"), why: () => t("Change it again in Models.") },
   // Claude accounts
   loginAccount: { what: () => t("Signed in to Claude"), why: SECRET },
   addAccount: { what: () => t("Added a Claude account"), why: SECRET },
+  addAccountCode: { what: () => t("Sent the sign-in code"), why: SECRET },
   claudeFromComputerStart: { what: () => t("Started a Claude key on your computer"), why: SECRET },
   claudeFromComputerCode: { what: () => t("Sent the sign-in code"), why: SECRET },
   claudeFromComputerCancel: { what: () => t("Cancelled the Claude key on your computer"), why: () => t("Start it again on the AI account screen.") },
@@ -184,6 +190,10 @@ export const UNDO_TABLE: Record<string, Entry> = {
   macUnpair: { what: () => t("Unpaired a computer"), why: SECURITY },
   macPrimary: { what: () => t("Changed the default computer"), why: () => t("Pick it again in ⇧D.") },
   macAuto: { what: () => t("Changed “Run without asking”"), why: SECURITY },
+  macAwake: {
+    what: (a) => (a[0] ? t("Turned Keep awake on") : t("Turned Keep awake off")),
+    inverse: (api, a) => () => api.macAwake(...([!a[0], a[1]] as never[])),
+  },
   macClosing: { what: () => t("Moved chats off your computer"), why: () => t("They go on on the server; move one back with ⇧P.") },
   macGuard: { what: () => t("Changed the Mac guard"), why: SECURITY },
   macGuardForget: { what: () => t("Forgot the phone"), why: SECURITY },
@@ -199,8 +209,21 @@ export const UNDO_TABLE: Record<string, Entry> = {
   saveConnectors: { what: () => t("Changed the connectors"), why: () => t("Change them again in ⇧M.") },
   kitAdd: { what: () => t("Added a connector"), why: () => t("Remove it in Connectors.") },
   kitRemove: { what: () => t("Removed a connector"), why: () => t("Add it again in Connectors.") },
+  kitRename: {
+    what: () => t("Renamed a connector"),
+    // Back to the old account name: the service is the new name minus its account, the old account what the old name had after it.
+    inverse: (api, a, r) => {
+      const to = (r as { name?: string } | undefined)?.name;
+      const from = String(a[0] ?? "");
+      const account = String(a[1] ?? "");
+      if (!to) return null;
+      const service = account && to.endsWith(`-${account}`) ? to.slice(0, -(account.length + 1)) : to;
+      const back = from.startsWith(`${service}-`) ? from.slice(service.length + 1) : "";
+      return () => api.kitRename(...([to, back] as never[]));
+    },
+  },
   kitLogin: { what: () => t("Signed in a connector"), why: SECRET },
-  install: { what: () => t("Installed what Taskdesk needs"), why: () => t("Installed programs stay on this computer: agents need them.") },
+  install: { what: () => t("Installed what Dreamshift needs"), why: () => t("Installed programs stay on this computer: agents need them.") },
   setKey: { what: () => t("Saved a key"), why: SECRET },
   deleteKey: { what: () => t("Deleted a key"), why: SECRET },
   replaceSecret: { what: () => t("Replaced a key"), why: SECRET },
@@ -211,11 +234,11 @@ export const UNDO_TABLE: Record<string, Entry> = {
   // The GitHub App of the sign-in: a change drops the old app's token, so going back needs a new sign-in too.
   setGithubApp: { what: () => t("Changed the GitHub App"), why: () => t("Set the other app again in Settings › Connectors › GitHub and sign in again.") },
   // Server browser
-  setHomeIp: { what: () => t("Changed the home IP settings"), why: () => t("Change it again in the browser's settings.") },
+  setHomeIp: { what: () => t("Changed the residential IP settings"), why: () => t("Change it again in the browser's settings.") },
   setCardTick: { what: () => t("Changed a card's tickbox"), why: () => t("Click it again on the card.") },
   browserRoute: { what: () => t("Changed where a site goes out"), why: () => t("Change it again in the browser's settings.") },
   setSensitiveSites: { what: () => t("Changed the sensitive sites"), why: () => t("Change the list again.") },
-  macBrowserSettings: { what: () => t("Changed the Taskdesk Chrome settings"), why: () => t("Change them again.") },
+  macBrowserSettings: { what: () => t("Changed the Dreamshift Chrome settings"), why: () => t("Change them again.") },
   macBrowserSend: { what: () => t("Sent a login to the server"), why: SECRET },
   macBrowserShare: { what: () => t("Changed sharing of your Chrome"), why: SECURITY },
   // The Inbox. Done, snooze, drafts, channels added, levels, styles, rules and drafts' settings record a real inverse at
@@ -257,6 +280,7 @@ export const UNDO_TABLE: Record<string, Entry> = {
   siteLoginsAskMac: { what: () => t("Asked your computer for an approval"), why: () => t("The request is out; deny it there.") },
   siteLoginsAskPhone: { what: () => t("Asked your phone for an approval"), why: () => t("The request is out; deny it there.") },
   siteLoginsDeny: { what: () => t("Denied a login request"), why: SECURITY },
+  siteLoginsRetry: { what: () => t("Retried a failed approval"), why: SECURITY },
   approvalsEnd: { what: () => t("Ended an access"), why: () => t("An ended access never comes back by Undo: the agent asks again and you approve it anew.") },
   macForgetRefused: { what: () => t("Forgot a refused computer"), why: SECURITY },
   chromeBridgeInstall: { what: () => t("Installed the browser connection"), why: SECURITY },
@@ -284,7 +308,7 @@ export const AT_CLICK = [
   // "Use for new chats" (ModelsPage.tsx, dialogs.tsx useForNew): its undo puts back the default, the order and the account.
   "useForNew",
   "setModel", "use", "switchAccount", "defaultPlace", "openSideChat", "setSeen", "create", "todoTask", "reply", "setBugOffers", "setClipboard",
-  "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder", "providerEmail",
+  "remind", "fork", "setBot", "archiveBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder", "providerEmail",
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup", "setIssueLabel", "deleteIssueLabel",
   "speechPrefs", "speechMachine",
@@ -294,7 +318,9 @@ export const AT_CLICK = [
   // Decision stack (Stack.tsx): a pick records its undo (stackUndo), close records reopen (stackClose); stackUndo itself is the way back.
   "stackPick", "stackUndo", "stackClose",
   // Keybindings (Keybindings.tsx): a changed key and "Reset all" record their step, whose undo saves the keys as they were.
-  "setKeybinding", "resetKeybindings",
+  "setKeybinding", "changeKeybindings", "resetKeybindings",
+  // Settings › Environments (Environments.tsx): renaming a device records its undo step at the click.
+  "meshRename", "macRename",
 ];
 /** Calls that change nothing a person would take back: they read, check, open or preview something, or keep an edit
  *  that has its own undo (the file editor's ⌘Z). */
@@ -303,6 +329,8 @@ export const NO_STEP = [
   "openClaude", "browserTicket", "macBrowserOpen", "checkLogin", "accountCheck", "providerCheck", "addAccountStatus", "retryVoice", "cancelVoice",
   // The tour's answers: each step has its own Back in the tour.
   "onboardingStep",
+  // Continue acknowledges the welcome screen without changing any setup settings.
+  "onboardingWelcome",
   // The bug report preview (web/BugReport.tsx): it only builds the report to show; nothing is sent or saved.
   "bugPreview",
   // A CSV file's preview in Settings › To-dos › Import to-dos (web/TodoSettings.tsx): it only reads the file; nothing is added.
@@ -311,7 +339,10 @@ export const NO_STEP = [
   "meshJoinDrop",
   // A widget page's preview address: only adds the page to the task's page list in the local browser, like opening it.
   "widgetLocalBrowser",
-  // The profile picture (Settings › Updates and system): the row itself is the way back (Use initials, Use your GitHub picture, Upload…).
+  // A file path clicked in the chat (server/openpath.ts): only opens the file in the local browser and adds it to the
+  // chat's page list, like opening a page.
+  "openPath",
+  // The profile picture (Settings › Updates and system): the row itself is the way back (Use initials, Upload…).
   "setProfilePicture",
   // A dev server (web/devservers.ts): starting it again is its own undo; nothing of the person's data changes.
   "devServerStart", "devServerRestart", "devServerStop",
@@ -331,6 +362,8 @@ export const NO_STEP = [
   "secretReveal", "secretCheck",
   // Bot goal tracking preview (web/BotGoal.tsx, web/BotDetails.tsx): only computes the first check time; nothing is saved.
   "previewGoalTracking",
+  // One-time v0.6.0 Dreamshift rebrand reveal acknowledgement (web/BrandReveal.tsx): not undone by ⌘Z.
+  "setBrandRevealed",
 ];
 
 /** Wraps every listed call of the api so that it records its step at the click (dropped again when the call fails). */
@@ -352,7 +385,7 @@ export function withUndo<T extends Record<string, unknown>>(raw: T, table: Recor
             return inv();
           })
         : recordCant(what, why);
-      return (fn as (...a: unknown[]) => Promise<unknown>)(...args).then(
+      const run = (fn as (...a: unknown[]) => Promise<unknown>)(...args).then(
         (r) => {
           done = true;
           if (e.inverse) inv = e.inverse(raw as unknown as Record<string, Fn>, args, r);
@@ -363,6 +396,8 @@ export function withUndo<T extends Record<string, unknown>>(raw: T, table: Recor
           throw err;
         },
       );
+      // A Z before the answer must not take the step off for good (#2366): it stays for the Z after it.
+      return e.inverse ? pendingWhile(step, run) : run;
     };
   }
   return out as T;

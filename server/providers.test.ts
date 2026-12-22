@@ -7,6 +7,54 @@ const openrouter: Provider = { id: 'openrouter', kind: 'openrouter', name: 'Open
 const local: Provider = { id: 'ollama', kind: 'ollama', name: 'Ollama', models: ['shared/model'] };
 const providers = [claude, openrouter, local];
 
+test('every provider hint has its German, Spanish and French text on the web, the iPhone and Android', async () => {
+  const fs = await import('node:fs');
+  const { KINDS } = await import('./providers.ts');
+  const tables: [string, Record<string, string>][] = [];
+  for (const [lang, mod, name] of [['de', '../web/i18n/de/server.ts', 'DE_SERVER'], ['es', '../web/i18n/es/server.ts', 'ES_SERVER'], ['fr', '../web/i18n/fr/server.ts', 'FR_SERVER']] as const) {
+    tables.push([`web ${lang}`, (await import(mod))[name]]);
+    tables.push([`iPhone ${lang}`, JSON.parse(fs.readFileSync(new URL(`../ios/Dreamshift/i18n/i18n-${lang}-server.json`, import.meta.url), 'utf8'))]);
+    tables.push([`Android ${lang}`, JSON.parse(fs.readFileSync(new URL(`../android/app/src/main/assets/i18n/${lang}-server.json`, import.meta.url), 'utf8'))]);
+  }
+  for (const [kind, info] of Object.entries(KINDS)) {
+    // A hint still written with the old name has its text under the new one (#4856 changes those hints).
+    if (!info.hint || /Taskdesk/.test(info.hint)) continue;
+    for (const [where, table] of tables) assert.ok(table[info.hint], `${kind}: no ${where} text for "${info.hint}"`);
+  }
+});
+
+test('the welcome tour\'s short hints of the catalog have German, Spanish and French on the web, the iPhone and Android', async () => {
+  const fs = await import('node:fs');
+  const { providerCatalog } = await import('./providers.ts');
+  const shorts = new Set(providerCatalog().map((e) => e.short).filter((s): s is string => !!s));
+  // Both words for a local model (this computer, this server) and every agent's line, also when this machine is the other one.
+  shorts.add('Free models on this computer.').add('Free models on this server.');
+  const { AGENTS } = await import('./acpagents.ts');
+  for (const a of AGENTS) shorts.add(a.short);
+  for (const [lang, mod, name] of [['de', '../web/i18n/de/server.ts', 'DE_SERVER'], ['es', '../web/i18n/es/server.ts', 'ES_SERVER'], ['fr', '../web/i18n/fr/server.ts', 'FR_SERVER']] as const) {
+    const tables: [string, Record<string, string>][] = [
+      [`web ${lang}`, (await import(mod))[name]],
+      [`iPhone ${lang}`, JSON.parse(fs.readFileSync(new URL(`../ios/Dreamshift/i18n/i18n-${lang}-server.json`, import.meta.url), 'utf8'))],
+      [`Android ${lang}`, JSON.parse(fs.readFileSync(new URL(`../android/app/src/main/assets/i18n/${lang}-server.json`, import.meta.url), 'utf8'))],
+    ];
+    for (const s of shorts) for (const [where, table] of tables) assert.ok(table[s], `no ${where} text for "${s}"`);
+  }
+});
+
+test('the catalog offers an agent to the tour only when it is here or Dreamshift can install it (a pin with its release day)', async () => {
+  const fs = await import('node:fs');
+  const { providerCatalog } = await import('./providers.ts');
+  const pins = JSON.parse(fs.readFileSync(new URL('../deploy/acp-agents.json', import.meta.url), 'utf8')).agents as Record<string, { published?: string | null }>;
+  const agents = providerCatalog().filter((e) => e.kind === 'acp');
+  assert.ok(agents.length > 5);
+  for (const e of agents) {
+    assert.equal(e.installable, !!e.installed || !!pins[e.agent ?? '']?.published, e.agent);
+    assert.ok(e.short, `${e.agent} has a short line`);
+  }
+  const main = providerCatalog().filter((e) => e.kind !== 'acp');
+  for (const e of main) assert.ok(e.short, `${e.kind} has a short line`);
+});
+
 test('a model-only task uses the one provider that offers the model', () => {
   assert.equal(inferProvider('moonshotai/kimi-k3.1-pro', 'claude', providers), 'openrouter');
   assert.equal(inferProvider(' opus ', 'openrouter', providers), 'claude');
@@ -149,6 +197,14 @@ test('keyHelperCommand: the kit reads the key from the vaults on every platform,
   assert.throws(() => keyHelperCommand({ ...base, key: 'bad; rm -rf /', platform: 'linux', node: 'n', kit: 'k' }));
 });
 
+test("keyCommand: a Windows terminal runs the kit through node (cmd.exe has no single quotes)", { skip: process.platform !== 'win32' ? 'the double-quoted line is cmd.exe’s' : false }, async () => {
+  const { keyCommand } = await import('./providers.ts');
+  const cmd = keyCommand('OPENROUTER_API_KEY');
+  assert.ok(cmd.startsWith(`"${process.execPath}" "`), cmd);
+  assert.match(cmd, /bin[\\/]dreamshift" secret set OPENROUTER_API_KEY$/);
+  assert.doesNotMatch(cmd, /'/);
+});
+
 test('accountOf: every Codex or Antigravity provider but the first is an account of its own', () => {
   assert.equal(accountOf({ id: 'codex', kind: 'codex' }), undefined);
   assert.equal(accountOf({ id: 'codex-2', kind: 'codex' }), 'codex-2');
@@ -256,6 +312,10 @@ test('probeAntigravity runs models before /usage sequentially and skips /usage o
   assert.deepEqual(verify, { ok: false, out: challenge });
 });
 
+test('antigravityErrorStatus cuts a real error line at 160: a whole emoji, never half of one', () => {
+  const out = 'Fetching available models...' + String.fromCharCode(10) + 'x'.repeat(159) + '📅tail';
+  assert.equal(antigravityErrorStatus(out), 'x'.repeat(159));
+});
 test('antigravityErrorStatus only says Not signed in for auth errors or empty output', () => {
   assert.equal(antigravityErrorStatus(''), 'Not signed in: sign in with your Google account');
   assert.equal(antigravityErrorStatus('   \n  '), 'Not signed in: sign in with your Google account');
@@ -353,4 +413,16 @@ test('fallbackUsage preserves recent non-expired windows when live usage is empt
   });
   assert.deepEqual(out, [10, 20, 30, 40, 50, 60]);
   assert.ok(peak <= 2);
+});
+
+test('a provider hint that names the app has its German, Spanish and French text: the apps look it up by its English words', async () => {
+  const { KINDS } = await import('./providers.ts');
+  const { DE_SERVER } = await import('../web/i18n/de/server.ts');
+  const { ES_SERVER } = await import('../web/i18n/es/server.ts');
+  const { FR_SERVER } = await import('../web/i18n/fr/server.ts');
+  for (const [kind, info] of Object.entries(KINDS)) {
+    // The rename (#4736) changed the keys to Dreamshift but not three hints written as Taskdesk\'s: they showed in English.
+    if (!info.hint || !/Dreamshift|Taskdesk/.test(info.hint)) continue;
+    for (const [lang, table] of [['de', DE_SERVER], ['es', ES_SERVER], ['fr', FR_SERVER]] as const) assert.ok(table[info.hint], `${kind}: no ${lang} text for "${info.hint}"`);
+  }
 });

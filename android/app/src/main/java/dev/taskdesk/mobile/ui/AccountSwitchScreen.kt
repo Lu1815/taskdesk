@@ -36,7 +36,6 @@ import dev.taskdesk.mobile.SettingsRules
 import dev.taskdesk.mobile.api.ProviderUsage
 import dev.taskdesk.mobile.api.AccountUsage
 import dev.taskdesk.mobile.api.Api
-import dev.taskdesk.mobile.api.reloginAccount
 import dev.taskdesk.mobile.api.switchAccount
 import dev.taskdesk.mobile.vault.Note
 import dev.taskdesk.mobile.tr
@@ -45,7 +44,7 @@ import kotlinx.coroutines.launch
 /**
  * The account switcher (the iPhone's AccountSwitchView): the Claude accounts this person may use, to put one first
  * ("Use this account": the tasks that wait on a limit go on), and for a login Claude rejected "Sign in again"
- * (Taskdesk's automatic re-login, relogin.ts). Opened from a task's limit row (`login`: the task waits for an expired
+ * (opens the Claude sign-in form). Opened from a task's limit row (`login`: the task waits for an expired
  * login, else for a usage limit) or from Settings (`login` null).
  */
 @Composable
@@ -56,6 +55,7 @@ fun AccountSwitchScreen(api: Api, login: Boolean?, offline: Boolean, onSwitched:
     var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<Note?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var signingIn by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     // A task's limit row: the other agents' accounts (Codex, Antigravity, …) it can move to.
     var options by remember { mutableStateOf<List<SettingsRules.SwitchOption>>(emptyList()) }
@@ -86,18 +86,6 @@ fun AccountSwitchScreen(api: Api, login: Boolean?, offline: Boolean, onSwitched:
             runCatching { api.switchAccount(a) }
                 .onSuccess { busy = null; onSwitched(); onBack() }
                 .onFailure { busy = null; error = it.message }
-        }
-    }
-
-    fun relogin(a: AccountUsage) {
-        val id = a.id ?: return
-        if (busy != null) return
-        busy = id
-        scope.launch {
-            runCatching { api.reloginAccount(id) }
-                .onSuccess { note = Note(true, tr("Taskdesk signs {name} in again by itself; its own chat shows how it goes.", "name" to a.title)); error = null }
-                .onFailure { error = it.message }
-            busy = null
         }
     }
 
@@ -135,9 +123,18 @@ fun AccountSwitchScreen(api: Api, login: Boolean?, offline: Boolean, onSwitched:
                     AccountCard(
                         a,
                         onUse = if (AccountRules.canUse(a)) ({ use(a) }) else null,
-                        onRelogin = if (AccountRules.canRelogin(a)) ({ relogin(a) }) else null,
+                        onRelogin = if (AccountRules.canRelogin(a) && signingIn != key) ({ signingIn = key; error = null }) else null,
                         busy = busy == key, enabled = busy == null && !offline,
                     )
+                    if (signingIn == key) {
+                        Spacer(Modifier.height(6.dp))
+                        AddClaude(api, again = a, onCancel = { signingIn = null }) { _, _ ->
+                            signingIn = null
+                            note = Note(true, tr("{name} is signed in again.", "name" to a.title))
+                            error = null
+                            scope.launch { load(false) }
+                        }
+                    }
                 }
             }
         }
@@ -181,11 +178,7 @@ private fun AccountCard(a: AccountUsage, onUse: (() -> Unit)?, onRelogin: (() ->
             }
             // The one badge set of every account row (SettingsRules.rowState).
             SettingsRules.rowBadge(row)?.let { b ->
-                Text(
-                    b.text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
-                    color = if (b.bad) p.danger else if (b.strong) p.onInk else p.inkMuted,
-                    modifier = Modifier.background(if (b.bad) p.danger.copy(alpha = 0.12f) else if (b.strong) p.ink else p.surfaceStrong, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp),
-                )
+                AccountBadge(b)
             }
         }
         val problem = a.problem
@@ -199,7 +192,7 @@ private fun AccountCard(a: AccountUsage, onUse: (() -> Unit)?, onRelogin: (() ->
             Bar(tr("5 hours"), u?.fiveHour)
             Bar(tr("Week"), u?.sevenDay)
         }
-        AccountFooter(tasks = a.tasks?.size ?: 0, usableAgain = row.usableAgain, checked = SettingsRules.checkedAgo(a.checkedAt ?: a.usage?.at))
+        AccountFooter(tasks = a.tasks?.size, usableAgain = row.usableAgain, checked = SettingsRules.checkedAgo(a.usage?.at ?: a.checkedAt))
         if (onUse != null || onRelogin != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
             onRelogin?.let { r ->
                 if (onUse == null) Button(onClick = r, enabled = enabled) { Text(tr("Sign in again")) }

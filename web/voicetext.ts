@@ -1,12 +1,14 @@
 // Dictation into a box (the reply box, New task): the mic records, the text comes into the box to edit, and Send while
 // it is still being transcribed sends the text once it is ready. The speech goes the way the person picked
-// (Settings › Voice): through Taskdesk (the service transcribes the uploaded recording and cleans it up, server/voice.ts)
+// (Settings › Voice): through Dreamshift (the service transcribes the uploaded recording and cleans it up, server/voice.ts)
 // or Apple Speech on this Mac (the desktop app, electron/dictation.cjs `appleTest`, with the same clean-up).
 // The jobs live here, not in a box: leaving the task (or closing the box) keeps them. A text nobody shows goes into that
-// box's saved draft; a send waits for it in the background (with Taskdesk transcribing, the service does the wait, so
+// box's saved draft; a send waits for it in the background (with Dreamshift transcribing, the service does the wait, so
 // even closing the app loses nothing once the upload is done).
 import { api } from "./api.ts";
 import { getLang, translate } from "./i18n.ts";
+import { joinTranscript } from "./imagerefs.ts";
+import { textWindow } from "./textwindow.ts";
 import { isLost } from "./unsent.ts";
 import type { Recording } from "./voice.ts";
 
@@ -31,11 +33,12 @@ export type BoxDraft = { before: string; after: string };
 export function around(el: { value: string; selectionStart: number | null } | null | undefined, focused: boolean): BoxDraft {
   const text = el?.value ?? "";
   const at = focused && el?.selectionStart != null ? el.selectionStart : text.length;
-  return { before: text.slice(0, at).slice(-1500), after: text.slice(at).slice(0, 1500) };
+  return textWindow(text.slice(0, at), text.slice(at), 1500);
 }
 
-/** Typed text and dictated text as one message (as server/voice.ts joinVoice). */
-export const joinSaid = (typed: string, said: string) => [typed.trim(), said.trim()].filter(Boolean).join("\n\n");
+/** Typed text and dictated text as one message, the dictated text before the picked elements and the file list (as
+ *  server/voice.ts joinVoice): Apple Speech here, or several recordings, join it in the app. */
+export const joinSaid = joinTranscript;
 
 /** A box's saved text with dictated text added at its end. */
 export const appendSaid = (saved: string, said: string) => (saved.trim() ? `${saved.replace(/\s+$/, "")} ${said.trim()}` : said.trim());
@@ -43,7 +46,7 @@ export const appendSaid = (saved: string, said: string) => (saved.trim() ? `${sa
 type Job = {
   recording: Recording;
   draft?: BoxDraft;
-  /** the service's recording (Taskdesk transcribes), null for Apple Speech on this Mac */
+  /** the service's recording (Dreamshift transcribes), null for Apple Speech on this Mac */
   rec: Promise<string | null>;
   text: Promise<string>;
   /** the recording's length, for the sent message's wave while it is written down */
@@ -70,7 +73,7 @@ const changed = () => watchers.forEach((w) => w());
 export const draftKey = (box: string) => (box === "new" ? "new-draft" : `draft:${box}`);
 
 type DesktopSpeech = { appleSpeech?: () => Promise<{ on: boolean }>; appleSpeechTest?: (wav: ArrayBuffer) => Promise<{ raw: string; text: string }> };
-const desktop = () => (typeof window === "undefined" ? undefined : (window as Window & { taskdeskApp?: DesktopSpeech }).taskdeskApp);
+const desktop = () => (typeof window === "undefined" ? undefined : (window as Window & { dreamshiftApp?: DesktopSpeech }).dreamshiftApp);
 
 /** Apple Speech on this Mac is on (Settings › Voice, the desktop app showing a server): asked once per recording. */
 async function appleHere(): Promise<boolean> {
@@ -194,7 +197,7 @@ export function dropWorking(box: string) {
 }
 
 /** What Send does while the box's text is still being written down: the service's recording when it is the only one
- *  and Taskdesk transcribes it (the service then waits for the text, also when the app closes), else a promise of the
+ *  and Dreamshift transcribes it (the service then waits for the text, also when the app closes), else a promise of the
  *  text (Apple Speech here, or several recordings). Null when nothing is being written down. The jobs are taken: their
  *  text no longer comes into the box. */
 export function takeWorking(box: string): Dictated | null {

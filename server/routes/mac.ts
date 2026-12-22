@@ -5,7 +5,7 @@
 import type { Router } from './router.ts';
 import { json, readBody, route } from './router.ts';
 import { isServer } from '../mode.ts';
-import { answerPairing, forgetRefused, macAuto, macGuardShown, macLog, macStatus, setMacAuto, resolveMac, setPrimaryMac, renameMac, setChannelOn, unpair, updateComputerNow } from '../macchannel.ts';
+import { answerPairing, forgetRefused, macAuto, macGuardShown, macLog, macStatus, setAwakeOn, setMacAuto, resolveMac, setPrimaryMac, renameMac, setChannelOn, unpair, updateComputerNow } from '../macchannel.ts';
 import { channelOf } from '../serverupdate.ts';
 import { macAgentStatus } from '../macagent.ts';
 import { ACTIONS } from '../macactions.ts';
@@ -55,6 +55,13 @@ export function register(router: Router) {
         if (typeof body.on !== 'boolean') return json(res, 400, { error: 'on must be true or false' });
         return json(res, 200, setMacAuto(ctx.person, body.on));
       }
+      // Settings › Your computer › Keep awake: whether a paired computer stays awake while this server runs chats or tools there.
+      if (parts[2] === 'awake' && parts.length === 3) {
+        if (agent) return json(res, 403, { error: 'Only the person can do this, in Settings › Your computer.' });
+        if (typeof body.on !== 'boolean') return json(res, 400, { error: 'on must be true or false' });
+        const r = await setAwakeOn(ctx.person, typeof body.mac === 'string' ? body.mac : undefined, body.on);
+        return r.ok ? json(res, 200, { ok: true, awake: r.awake, ...macStatus(ctx.person) }) : json(res, r.status, { error: r.error });
+      }
       // The Mac guard: the Mac asks for Touch ID and decides (macguardmac.ts setGuardHere); the server only asks. Waits
       // for the person at the Mac (up to two minutes).
       if (parts[2] === 'guard' && parts.length === 3) {
@@ -83,6 +90,7 @@ export function register(router: Router) {
       }
       // Several Macs: which one is the default (run_on_mac without `mac`, "my-mac").
       if (parts[2] === 'primary') {
+        if (agent) return json(res, 403, { error: 'Only the person can do this, in Settings > Your computer.' });
         if (typeof body.mac !== 'string') return json(res, 400, { error: 'mac must be a Mac id' });
         setPrimaryMac(ctx.person, body.mac);
         return json(res, 200, macStatus(ctx.person));
@@ -109,9 +117,9 @@ export function register(router: Router) {
       }
       // Settings › Maintenance › Your computers › Update now: the computer updates its own install to the newest version
       // of its channel (with the Computer guard on, after its approval). The person's click only, never an agent's: an
-      // update restarts Taskdesk there and may end the work running on it.
+      // update restarts Dreamshift there and may end the work running on it.
       if (parts[2] === 'update' && parts.length === 3) {
-        if (agent) return json(res, 403, { error: 'Only the person updates Taskdesk on their computer, in Settings › Maintenance.' });
+        if (agent) return json(res, 403, { error: 'Only the person updates Dreamshift on their computer, in Settings › Maintenance.' });
         const r = await updateComputerNow(ctx.person, typeof body.mac === 'string' ? body.mac : undefined);
         return r.ok ? json(res, 200, { ok: true, state: r.state, ...macStatus(ctx.person) }) : json(res, r.status, { error: r.error });
       }
@@ -122,11 +130,13 @@ export function register(router: Router) {
         return json(res, 200, macStatus(ctx.person));
       }
       if (parts[2] === 'rename') {
+        if (agent) return json(res, 403, { error: 'Only the person can do this, in Settings > Your computer.' });
         if (typeof body.mac !== 'string' || typeof body.name !== 'string') return json(res, 400, { error: 'mac and name are needed' });
         renameMac(ctx.person, body.mac, body.name);
         return json(res, 200, macStatus(ctx.person));
       }
       if (parts[2] === 'unpair') {
+        if (agent) return json(res, 403, { error: 'Only the person can do this, in Settings > Your computer.' });
         unpair(ctx.person, typeof body.mac === 'string' ? body.mac : undefined);
         return json(res, 200, macStatus(ctx.person));
       }

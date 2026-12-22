@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { lintText, compare, definedProps, listFiles, slowSelector, effectiveBaseline, isLintedPath, countAll, countAllAtRef } from './design-lint.mjs'
+import { lintText, compare, definedProps, listFiles, slowSelector, effectiveBaseline, followRenames, isLintedPath, countAll, countAllAtRef } from './design-lint.mjs'
 
 const rules = (file, text, defined) => lintText(file, text, defined).map(x => x.rule)
 
@@ -60,9 +60,19 @@ test('Exempt files: icons and the shared parts', () => {
 })
 
 test('iPhone: no .borderedProminent (white label on the near-white ink tint in dark mode)', () => {
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', 'Button("Go") {}.buttonStyle(.borderedProminent)'), ['prominent-raw'])
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', 'Button("Go") {}.buttonStyle(InkButtonStyle())'), [])
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', '/// instead of `.borderedProminent`'), [], 'comments')
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Button("Go") {}.buttonStyle(.borderedProminent)'), ['prominent-raw'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Button("Go") {}.buttonStyle(InkButtonStyle())'), [])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', '/// instead of `.borderedProminent`'), [], 'comments')
+})
+
+test('Phone apps: no hand-made ink buttons (ink-raw)', () => {
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Label("Add", systemImage: "plus").padding(8).background(Palette.ink, in: RoundedRectangle(cornerRadius: 8))'), ['ink-raw'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', '.background(Palette.ink.opacity(0.8), in: Capsule())'), ['ink-raw'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Button("Go") {}.buttonStyle(InkButtonStyle())'), [])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Image(systemName: "mic").background(Palette.ink, in: Circle())'), [], 'round icon marks')
+  assert.deepEqual(rules('ios/Dreamshift/Theme.swift', '.background(Palette.ink, in: shape)'), [], 'the shared style')
+  assert.deepEqual(rules('android/app/src/main/java/X.kt', 'Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = p.ink, contentColor = p.onInk)) {}'), ['ink-raw'])
+  assert.deepEqual(rules('android/app/src/main/java/X.kt', 'IconButton(onClick = {}) { Icon(Icons.Filled.Add, "Add") }'), [])
 })
 
 test('Phone apps: no custom/filled button styles inside navigation toolbars (toolbar-button)', () => {
@@ -85,9 +95,9 @@ test('Phone apps: no custom/filled button styles inside navigation toolbars (too
     '  ToolbarItem(placement: .topBarTrailing) { Button("Add") {}.buttonStyle(.bordered) }',
     '}',
   ].join('\n')
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', badSwift), ['toolbar-button'])
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', goodSwift), [])
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', badBuilder), ['toolbar-button'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', badSwift), ['toolbar-button'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', goodSwift), [])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', badBuilder), ['toolbar-button'])
 
   const badKt = [
     'ColumnPage("Team", onBack, actions = {',
@@ -109,8 +119,8 @@ test('Phone apps: no custom/filled button styles inside navigation toolbars (too
 })
 
 test('Phone apps: colors only in the theme files', () => {
-  assert.deepEqual(rules('ios/Taskdesk/Todos.swift', 'let c = Color(hex: 0xff0000)'), ['color-raw'])
-  assert.deepEqual(rules('ios/Taskdesk/Theme.swift', 'let c = Color(hex: 0xff0000)'), [])
+  assert.deepEqual(rules('ios/Dreamshift/Todos.swift', 'let c = Color(hex: 0xff0000)'), ['color-raw'])
+  assert.deepEqual(rules('ios/Dreamshift/Theme.swift', 'let c = Color(hex: 0xff0000)'), [])
   assert.deepEqual(rules('android/app/X.kt', 'val c = Color(0xFF8B5CF6)'), ['color-raw'])
   assert.deepEqual(rules('android/app/ui/Theme.kt', 'val c = Color(0xFF8B5CF6)'), [])
 })
@@ -321,12 +331,65 @@ test('CSS: selector-slow flags tags and * next to sibling combinators and positi
 
 test('spinner and loading-static on the phones and the desktop app pages: one shimmer everywhere', () => {
   // iPhone: an indeterminate ProgressView is a spinner; a determinate one (value:) is progress.
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', 'ProgressView()\nProgressView().controlSize(.small)\nProgressView(value: 0.4)\nProgressView(tr("Loading…"))'), ['spinner', 'spinner', 'spinner'])
-  assert.deepEqual(rules('ios/Taskdesk/X.swift', 'Text(tr("Loading…")).foregroundStyle(.secondary)\nShimmerText(tr("Loading…"))\nText(tr("Connecting…")).shimmer()'), ['loading-static'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'ProgressView()\nProgressView().controlSize(.small)\nProgressView(value: 0.4)\nProgressView(tr("Loading…"))'), ['spinner', 'spinner', 'spinner'])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Text(tr("Loading…")).foregroundStyle(.secondary)\nShimmerText(tr("Loading…"))\nText(tr("Connecting…")).shimmer()'), ['loading-static'])
+  // A skeleton's VoiceOver name is not shown text; a shown text on the same line still counts.
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', '.accessibilityLabel(Text(tr("Loading…")))\n.accessibilityLabel( Text( tr("Searching…") ) )'), [])
+  assert.deepEqual(rules('ios/Dreamshift/X.swift', 'Text(tr("Loading…")).accessibilityLabel(Text(tr("Loading…")))'), ['loading-static'])
   // Android: indeterminate indicators are spinners; with progress = they show a real value.
   assert.deepEqual(rules('android/app/X.kt', 'CircularProgressIndicator(Modifier.size(20.dp))\nLinearProgressIndicator(progress = { p })\nLinearProgressIndicator()'), ['spinner', 'spinner'])
   assert.deepEqual(rules('android/app/X.kt', 'Text(tr("Loading…"), color = p.inkMuted)\nShimmerText(tr("Loading…"))'), ['loading-static'])
   // The desktop app's own pages and the boot page: only a turning spinner counts.
   assert.deepEqual(rules('electron/x.cjs', "const css = `.spin { animation: spin .8s } @keyframes spin { to { transform:rotate(360deg) } }`"), ['spinner'])
   assert.deepEqual(rules('electron/x.cjs', "const css = `.shim { animation: shim 1.6s linear infinite }`; button.className = 'btn'"), [])
+})
+
+test('Small elements use the shared parts and platform icons', () => {
+  assert.deepEqual(rules('web/Row.tsx', [
+    '<span>✓</span>', '<span className="count">1</span>', '<span className="smark" />',
+    '<I.key size={15} />', '<I.key size={16} />', '<Count>1</Count>', '<Kbd>→</Kbd>',
+  ].join('\n')), ['icon-text', 'part-class', 'part-class', 'icon-size'])
+  assert.deepEqual(rules('ios/Dreamshift/Row.swift', [
+    'Text("◐")', 'Circle().fill(Palette.live).frame(width: 8, height: 8)',
+    'Image(systemName: "key").font(.system(size: 13)).padding(.top, 1)',
+    'Image(systemName: "key").font(.body).firstLineCentered()', 'Dot(tone: .ok)',
+  ].join('\n')), ['icon-text', 'part-raw', 'icon-size', 'icon-offset'])
+  assert.deepEqual(rules('android/Row.kt', [
+    'Text("⚡️")', 'Icon(icon, null, Modifier.size(18.dp).padding(top = 2.dp))',
+    'IconButton(onClick, Modifier.size(32.dp))', 'FilterChip(selected, onClick)',
+    'Icon(icon, null, Modifier.size(IconSize.row))', 'IconButton(onClick, Modifier.size(40.dp))',
+    'Badge { Text("27") }',
+  ].join('\n')), ['icon-text', 'icon-size', 'icon-offset', 'icon-size', 'part-raw'])
+  assert.deepEqual(rules('android/ui/Parts.kt', 'Box(Modifier.size(8.dp).background(color, CircleShape))'), [])
+})
+
+test('CSS keeps icons on the size scale and centres them without hand offsets', () => {
+  assert.deepEqual(rules('web/row.css', [
+    '.row svg { width: 15px; margin-top: 2px; }',
+    '.row svg { width: 16px; height: 16px; }',
+    '.label svg { transform: translateY(-1px); }',
+    '.art svg { width: 64px; height: 64px; }',
+    '.pin svg { position: absolute; top: 2px; }',
+  ].join('\n')), ['icon-size', 'icon-offset', 'icon-offset'])
+})
+
+test('Icon lint follows wrapped CSS and does not spill into neighbours or a button’s child', () => {
+  const css = `@media (max-width: 600px) {
+  .row > svg {
+    height: 17px;
+    vertical-align: -2px;
+  }
+  .row svg { width: 16px } .row { height: 24px; }
+}`
+  assert.deepEqual(lintText('web/row.css', css).map(f => [f.rule, f.line]), [['icon-size', 3], ['icon-offset', 4]])
+  assert.deepEqual(rules('android/Row.kt', 'IconButton(onClick) { Icon(icon, null, Modifier.size(20.dp)) }'), [])
+})
+
+test('Ratchet: a file renamed since the base keeps its base count (a moved folder is not new drift)', () => {
+  const base = { 'ios/Old/A.swift': { 'icon-size': 4 }, 'web/B.tsx': { 'color-raw': 1 } }
+  const moved = followRenames(base, { 'ios/Old/A.swift': 'ios/New/A.swift' })
+  assert.deepEqual(moved, { 'ios/New/A.swift': { 'icon-size': 4 }, 'web/B.tsx': { 'color-raw': 1 } })
+  const cap = effectiveBaseline({ 'ios/New/A.swift': { 'icon-size': 4 } }, moved)
+  assert.deepEqual(compare({ 'ios/New/A.swift': { 'icon-size': 4 } }, cap).up, [])
+  assert.equal(followRenames(null, {}), null)
 })

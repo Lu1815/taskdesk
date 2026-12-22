@@ -16,6 +16,7 @@ import { agoText } from "./ago.ts";
 import { api, nowText, type Issue, type IssueFields, type IssueGroup, type IssueList, type IssueStatus, type Task } from "./api.ts";
 import { fold, hasFolded } from "./find.ts";
 import { terms } from "./search.ts";
+import { firstChar } from "./team.ts";
 import { I } from "./icons.tsx";
 import { ShowWho } from "./SideSort.tsx";
 import { Badge, Button, Chip, Dot, Empty, Highlight, IconButton, SearchEmpty, SearchField, Segmented, Select, Kbd } from "./ui.tsx";
@@ -29,10 +30,11 @@ import { RadioGroup, RadioGroupItem } from "./components/ui/radio-group.tsx";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, menuItem } from "./components/ui/dropdown-menu.tsx";
 import { needsYou } from "./view.ts";
-import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addFieldsFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, laneOf, boardLaneIds, peopleLaneName, matches, nextWho, quickAddHow, shownFor, mineGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
+import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addBodyFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, duplicateLabel, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, laneOf, boardLaneIds, peopleLaneName, matches, nextWho, quickAddHow, shownFor, mineGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
 import { GROUP_COLORS, REMIND_STEPS, dueLabel, hasTime, remindLabel } from "./todos.ts";
 import { NEW_TODO, TODOS_EVENT } from "./Todos.tsx";
 import { record, undoable } from "./undo.ts";
+import { clip } from "./imagerefs.ts";
 import { serverText, t, useT } from "./i18n.ts";
 import { isTyping, inField, inOverlay } from "./typing.ts";
 import "./css/todos-simple.css";
@@ -61,13 +63,15 @@ const store = {
 export { TODOS_WHO, TODOS_ORDER, TODOS_GROUP, TODOS_DISPLAY } from "./issues.ts";
 export { PriorityIcon } from "./PriorityIcon.tsx";
 import { PriorityIcon } from "./PriorityIcon.tsx";
-import { TODOS_WHO, TODOS_ORDER, TODOS_GROUP, TODOS_DISPLAY } from "./issues.ts";
+import { TODOS_WHO, TODOS_ORDER, TODOS_GROUP, TODOS_DISPLAY, blockState, byIdOf, waitsFor, type Blocking } from "./issues.ts";
+import { BlockedBy, WaitChip } from "./IssueBlockers.tsx";
 
 const STATUS_ORDER: IssueStatus[] = ["backlog", "todo", "progress", "review", "done", "canceled"];
 const DAY = 86_400_000;
 /** The service says the person's settings changed (web/App.tsx sends it). */
 const SETTINGS_EVENT = "taskdesk:settings";
 
+const PROP_ICON: Record<string, ReactNode> = { priority: <PriorityIcon p={2} />, status: <StatusIcon s="progress" />, labels: <I.tag />, due: <I.calendar />, group: <I.folder />, assignee: <I.user />, task: <I.message /> };
 export function StatusIcon({ s, size = 14 }: { s: IssueStatus; size?: number }) {
   const tr = useT();
   const c = { backlog: "var(--ink-faint)", todo: "var(--ink-muted)", progress: "var(--st-progress)", review: "var(--st-review)", done: "var(--st-done)", canceled: "var(--ink-faint)" }[s];
@@ -157,7 +161,7 @@ function TagPick({ value, onChange, tags, onPick }: { value: string; onChange: (
       <PopoverContent className="tag-pick-list" role="listbox" id={listId} aria-label={tr("Tags")} onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()} onInteractOutside={(e) => e.target === field.current && e.preventDefault()}>
         {rows.map((r, k) => (
           <div key={r.name + (r.fresh ? "+" : "")} id={`${listId}-${k}`} role="option" aria-selected={k === hi} className={menuItem} data-highlighted={k === hi ? "" : undefined} onMouseEnter={() => setHi(k)} onMouseDown={(e) => (e.preventDefault(), pick(r.name))}>
-            <span className="select-ico">{r.fresh ? <I.plus /> : <i className="tag-dot" style={{ background: r.color }} />}</span>
+            <span className="select-ico">{r.fresh ? <I.plus /> : <Dot color={r.color} />}</span>
             {r.fresh ? tr("Make the tag “{name}”", { name: r.name }) : r.name}
           </div>
         ))}
@@ -180,7 +184,7 @@ function Avatar({ who, people, task }: { who: string | null; people: IssueList["
   const name = people.find((p) => p.id === who)?.name ?? who;
   return (
     <span className="is-av person" data-tip={name === "You" ? tr("I do it") : name}>
-      {(name === "You" ? tr("Y") : name[0] ?? "?").toUpperCase()}
+      {(name === "You" ? tr("Y") : firstChar(name) || "?").toUpperCase()}
     </span>
   );
 }
@@ -207,6 +211,8 @@ export function Due({ due, done }: { due?: string; done?: boolean }) {
 
 type Props = {
   tasks: Task[];
+  /** The chat list is in: before it, a to-do an agent works on would show "Let an agent do it" and then change. */
+  tasksLoaded?: boolean;
   multi: boolean;
   onOpenTask: (t: Task) => void;
   flash: (m: string, o?: { undo?: boolean }) => void;
@@ -217,7 +223,10 @@ type Props = {
   onBeside?: () => void;
 };
 
-export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = false, onBeside }: Props) {
+/** The groups made with + since the app was opened: Mine shows them while they are still empty. */
+let madeGroups: string[] = [];
+
+export function IssuesPage({ tasks, tasksLoaded = true, multi, onOpenTask, flash, onBack, side = false, onBeside }: Props) {
   const tr = useT();
   const [data, setData] = useState<IssueList | null>(null);
   // Advanced's layout (this device): the list by default, the board when picked (V, Display).
@@ -250,13 +259,17 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   // Simple checklist or the advanced page: the person's own setting (`todoStyle`), read the same way.
   const [style, setStyleState] = useState<TodoStyle>("simple");
   const simple = style === "simple";
+  // The list waits for these two as well as for the to-dos: else an advanced page first shows as the simple checklist,
+  // and Done first with the default window, and then changes. A failed read keeps the defaults.
+  const [settingsRead, setSettingsRead] = useState(false);
   useEffect(() => {
     let live = true;
     const read = () =>
       void api
         .settings()
         .then((s) => live && (setDoneWindowState(doneWindowOf(s.doneWindow)), setStyleState(todoStyleOf(s.todoStyle))))
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => live && setSettingsRead(true));
     read();
     window.addEventListener(SETTINGS_EVENT, read);
     return () => {
@@ -362,6 +375,9 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   const groups = data?.groups ?? [];
   const byTaskId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const taskOf = useCallback((id?: string) => (id ? byTaskId.get(id) : undefined), [byTaskId]);
+  /** Waits for (docs/todos.md): every to-do by id, for "Waits for TAS-9" and the picker. */
+  const blocking = useMemo(() => byIdOf<Blocking & Issue>(data?.issues ?? []), [data]);
+  const waiting = useCallback((i: Issue) => blockState(i, blocking) === "waiting", [blocking]);
 
   /** Change an issue at once on screen, then on the server; on an error load the truth again. */
   const edit = useCallback(
@@ -399,8 +415,8 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
     (i: Issue) => {
       setData((d) => (d ? { ...d, issues: d.issues.filter((x) => x.id !== i.id) } : d));
       if (open === i.id) setOpen(null);
-      undoable(tr("Deleted “{text}”", { text: i.text.slice(0, 40) }), () => api.deleteIssue(i.id), () => api.restoreIssue(i).then(reloadTodos)).then(
-        () => flash(tr("Deleted “{text}”", { text: i.text.slice(0, 40) }), { undo: true }),
+      undoable(tr("Deleted “{text}”", { text: clip(i.text, 40) }), () => api.deleteIssue(i.id), () => api.restoreIssue(i).then(reloadTodos)).then(
+        () => flash(tr("Deleted “{text}”", { text: clip(i.text, 40) }), { undo: true }),
         (e: Error) => {
           flash(e.message);
           load();
@@ -416,9 +432,15 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   const handOff = useCallback(
     (i: Issue) => {
       if (handing) return;
+      // Waits for: an agent starts it by itself once every blocker is done (server/issues.ts `checkWaiting`); again: not.
+      if (waiting(i)) {
+        void edit(i, { agentWhenReady: !i.agentWhenReady });
+        flash(i.agentWhenReady ? tr("“{text}” no longer starts by itself", { text: clip(i.text, 40) }) : tr("An agent starts “{text}” when {keys} is done", { text: clip(i.text, 40), keys: waitsFor(i, blocking).join(", ") }), { undo: true });
+        return;
+      }
       setHanding(i.id);
       undoable(
-        tr("Handed “{text}” to an agent", { text: i.text.slice(0, 40) }),
+        tr("Handed “{text}” to an agent", { text: clip(i.text, 40) }),
         () => api.todoTask({ id: i.id }),
         async (t) => {
           await api.action(t.id, "stop").catch(() => {});
@@ -433,7 +455,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
         .catch((e: Error) => flash(e.message))
         .finally(() => setHanding(null));
     },
-    [handing, flash, load, onOpenTask, tr],
+    [handing, flash, load, onOpenTask, tr, waiting, edit, blocking],
   );
   /** The agent's task of a to-do while it still runs (not archived). */
   const liveAgent = (i: Issue) => {
@@ -444,7 +466,8 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   // Build Mine's tabs before filtering the list so a search stays in the selected group.
   const scoped = useMemo(() => (data?.issues ?? []).filter((i) => shownFor(i, who, me, team, simple)), [data, who, me, team, simple]);
   const showOlder = !simple && view === "board" && allDone;
-  const mineGroups = useMemo(() => mineGroupIds(scoped, who, me, team, simple, Date.now(), showOlder ? Infinity : doneWindowMs(doneWindow)), [team, who, me, simple, scoped, showOlder, doneWindow]);
+  const [made, setMade] = useState(madeGroups);
+  const mineGroups = useMemo(() => mineGroupIds(scoped, who, me, team, simple, Date.now(), showOlder ? Infinity : doneWindowMs(doneWindow), made), [team, who, me, simple, scoped, showOlder, doneWindow, made]);
   const tabs = useMemo(() => mineGroups ? groups.filter((g) => mineGroups.has(g.id)) : groups, [groups, mineGroups]);
   const noGroup = mineGroups ? mineGroups.has("none") : data?.issues.some((i) => !i.group);
   useEffect(() => {
@@ -480,7 +503,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
       }
       if (by === "group") {
         const g = groups.find((x) => x.id === k);
-        return { title: g ? g.name : tr("No group"), icon: <span className={`is-gdot ${g ? "" : "none"}`} style={g ? { background: g.color } : undefined} />, target: { kind: "fields", fields: g ? { group: g.id } : {} } };
+        return { title: g ? g.name : tr("No group"), icon: <Dot tone={g ? "muted" : "wait"} color={g?.color} />, target: { kind: "fields", fields: g ? { group: g.id } : {} } };
       }
       if (by === "who") {
         const name = k === "agent" ? tr("An agent") : !k ? tr("Nobody yet") : k === me ? tr("You") : (people.find((p) => p.id === k)?.name ?? k);
@@ -553,11 +576,11 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
     if (!title) return;
     const g = group !== "all" && group !== "none" ? group : undefined;
     const fields: IssueFields & { title: string } = { title, tidy: true, ...(g ? { group: g } : {}), assignee: how === "me" ? me : null, status: how === "me" ? "todo" : "backlog" };
-    undoable(tr("Added “{text}”", { text: title.slice(0, 40) }), () => api.addIssue(fields), (i) => api.deleteIssue(i.id).then(reloadTodos)).then(
+    undoable(tr("Added “{text}”", { text: clip(title, 40) }), () => api.addIssue(fields), (i) => api.deleteIssue(i.id).then(reloadTodos)).then(
       (i) => {
         setData((d) => (d ? { ...d, issues: [...d.issues.filter((x) => x.id !== i.id), i] } : d));
         setSel(i.id);
-        flash(simple ? tr("Added “{text}”", { text: title.slice(0, 40) }) : how === "me" ? tr("Added to your to-dos. We sort and tag it for you.") : tr("Added to the inbox. We sort and tag it for you."), { undo: true });
+        flash(simple ? tr("Added “{text}”", { text: clip(title, 40) }) : how === "me" ? tr("Added to your to-dos. We sort and tag it for you.") : tr("Added to the inbox. We sort and tag it for you."), { undo: true });
       },
       (e: Error) => flash(e.message),
     );
@@ -567,10 +590,8 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   const addAt = (raw: string, target: AddTarget, label: string) => {
     const title = raw.trim();
     if (!title) return;
-    const g = group !== "all" && group !== "none" ? group : undefined;
-    const init = addFieldsFor(target, me);
-    const fields: IssueFields & { title: string } = { title, tidy: true, ...(g ? { group: g } : {}), status: init.status, assignee: init.assignee, ...(init.labels ? { labels: init.labels } : {}), ...(init.priority !== undefined ? { priority: init.priority } : {}) };
-    undoable(tr("Added “{text}”", { text: title.slice(0, 40) }), () => api.addIssue(fields), (i) => api.deleteIssue(i.id).then(reloadTodos)).then(
+    const fields = addBodyFor(title, target, me, group);
+    undoable(tr("Added “{text}”", { text: clip(title, 40) }), () => api.addIssue(fields), (i) => api.deleteIssue(i.id).then(reloadTodos)).then(
       (i) => {
         setData((d) => (d ? { ...d, issues: [...d.issues.filter((x) => x.id !== i.id), i] } : d));
         setSel(i.id);
@@ -776,7 +797,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
         <div className="is-card-top">
           {g && shows("group") && (
             <span className="is-card-group">
-              <span className="is-gdot" style={{ background: g.color }} />
+              <Dot color={g.color} />
               {g.name}
             </span>
           )}
@@ -785,6 +806,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
           {shows("assignee") && <Avatar who={i.assignee} people={people} task={t} />}
         </div>
         <div className="is-card-title"><Highlight text={i.text} query={q} /></div>
+        <WaitChip issue={i} by={blocking} />
         {i.assignee === "agent" && t && i.status !== "done" && (
           <div className="is-card-now">
             <AgentState task={t} />
@@ -1026,6 +1048,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
           </DropdownMenu>
         )}
         <span className="is-row-title"><Highlight text={i.text} query={q} /></span>
+        <WaitChip issue={i} by={blocking} />
         {i.assignee === "agent" && t && i.status !== "done" && <AgentState task={t} />}
         <span className="is-row-meta">
           {i.priority > 0 && shows("priority") && <PriorityIcon p={i.priority} />}
@@ -1034,7 +1057,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
           ))}
           {g && shows("group") && (
             <span className="is-gchip">
-              <span className="is-gdot" style={{ background: g.color }} />
+              <Dot color={g.color} />
               {g.name}
             </span>
           )}
@@ -1134,12 +1157,13 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
           <I.check />
         </button>
         <span className="is-row-title"><Highlight text={i.text} query={q} /></span>
+        <WaitChip issue={i} by={blocking} />
         {agent && !closed && <AgentState task={agent} />}
         {group === "all" && (
           <span className="is-col-group">
             {g && (
               <span className="is-gchip">
-                <span className="is-gdot" style={{ background: g.color }} />
+                <Dot color={g.color} />
                 <span className="is-gname">{g.name}</span>
               </span>
             )}
@@ -1166,8 +1190,9 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
               <IconButton
                 size="sm"
                 disabled={handing === i.id}
+                className={i.agentWhenReady ? "on" : undefined}
                 label={tr("Let an agent do it")}
-                tip={tr("Let an agent do it: a new chat does this to-do and ticks it · A")}
+                tip={waiting(i) ? (i.agentWhenReady ? tr("An agent starts it when {keys} is done: click to undo · A", { keys: waitsFor(i, blocking).join(", ") }) : tr("Let an agent do it when {keys} is done · A", { keys: waitsFor(i, blocking).join(", ") })) : tr("Let an agent do it: a new chat does this to-do and ticks it · A")}
                 onClick={(e) => {
                   e.stopPropagation();
                   handOff(i);
@@ -1228,23 +1253,23 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
     <section ref={rootRef} className={`page issues-pg ${current ? "with-detail" : ""} ${side ? "beside" : ""} ${simple || view !== "board" ? "centered" : ""}`} aria-label={tr("To-dos")}>
       <header className="is-top">
         {!side && <h1>{tr("To-dos")}</h1>}
+        <span className="sp" />
+        <Button variant="primary" size="sm" className="is-new" icon={<I.plus />} onClick={openQuick} tip={tr("New to-do · C")}>
+          {tr("New to-do")}
+        </Button>
         {/* Whose to-dos: the chat list's own filter menu (web/SideSort.tsx ShowWho), only with several people. */}
         {team && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" className={`is-filter ${who === "all" ? "on" : ""}`} aria-label={tr("Whose to-dos")} tip={tr("Filter: only mine or everyone · F")}>
-                <I.filter /> <span className="is-filter-lbl">{who === "all" ? tr("Everyone") : tr("Only mine")}</span>
+                <I.filter />{who === "all" && <span className="is-filter-lbl"> {tr("Everyone")}</span>}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="side-sort-menu" aria-label={tr("Whose to-dos")}>
+            <DropdownMenuContent align="end" className="side-sort-menu" aria-label={tr("Whose to-dos")}>
               <ShowWho who={who} onWho={setWho} />
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <span className="sp" />
-        <Button variant="primary" size="sm" className="is-new" icon={<I.plus />} onClick={openQuick} tip={tr("New to-do · C")}>
-          {tr("New to-do")}
-        </Button>
         {/* Display and Beside the chat stay icon-only, in one group with ⋯, so none of them wraps onto its own row. */}
         <div className="is-tools">
           {!simple && (
@@ -1303,11 +1328,11 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
         ))}
         {noGroup && <GroupChip on={group === "none"} onClick={() => setGroup("none")} label={tr("No group")} />}
         </div>
-        <NewGroup groups={groups} onDone={(g) => g && setGroup(g.id)} onError={flash} multi={multi} />
+        <NewGroup groups={groups} onDone={(g) => { if (g) { setMade((madeGroups = [...madeGroups, g.id])); setGroup(g.id); } }} onError={flash} multi={multi} />
       </div>}
       {!simple && view === "board" && quick}
       <div className="is-body">
-        <div className="is-main">{!data ? <IssuesSkeleton simple={simple} view={view} showGroup={group === "all"} label={tr("Loading…")} /> : simple ? simpleList : view === "board" ? board : list}</div>
+        <div className="is-main">{!data || !settingsRead || !tasksLoaded ? <IssuesSkeleton simple={simple} view={view} showGroup={group === "all"} label={tr("Loading…")} /> : simple ? simpleList : view === "board" ? board : list}</div>
         {current && (
           <Detail
             key={current.id}
@@ -1322,6 +1347,7 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
             onDelete={() => remove(current)}
             onHandOff={() => handOff(current)}
             handing={handing === current.id}
+            blocking={blocking}
             onClose={() => setOpen(null)}
             onReload={load}
             flash={flash}
@@ -1389,7 +1415,7 @@ function DisplayPop(p: {
             const on = !p.hidden.includes(x.id);
             return (
               <Chip key={x.id} size="sm" on={on} className="is-disp-chip" onClick={() => p.setHidden(on ? [...p.hidden, x.id] : p.hidden.filter((h) => h !== x.id))}>
-                {tr(x.name)}
+                <span className="seg-ico">{PROP_ICON[x.id]}{tr(x.name)}</span>
               </Chip>
             );
           })}
@@ -1423,6 +1449,8 @@ function optimistic(i: Issue, f: IssueFields): Issue {
   if (f.due !== undefined) n.due = f.due ?? undefined;
   if (f.remind) n.remind = f.remind;
   if (f.order !== undefined) n.order = f.order;
+  if (f.blockedBy) n.blockedBy = f.blockedBy.length ? f.blockedBy : undefined;
+  if (f.agentWhenReady !== undefined) n.agentWhenReady = f.agentWhenReady || undefined;
   return n;
 }
 
@@ -1439,7 +1467,7 @@ function Lbl({ name, labels }: { name: string; labels?: { name: string; color: s
 function GroupChip({ on, onClick, label, color, tip }: { on: boolean; onClick: () => void; label: string; color?: string; tip?: string }) {
   return (
     <Chip on={on} tab onClick={onClick} data-tip={tip}>
-      {color && <span className="is-gdot" style={{ background: color }} />}
+      {color && <Dot color={color} />}
       {label}
     </Chip>
   );
@@ -1575,7 +1603,7 @@ function InlineAdd({
     <div className={`is-inline-add ${variant}`}>
       {variant === "card" && group && (
         <div className="is-inline-add-group">
-          <span className="is-gdot" style={{ background: group.color }} />
+          <Dot color={group.color} />
           {group.name}
         </div>
       )}
@@ -1628,6 +1656,7 @@ function Detail({
   onDelete,
   onHandOff,
   handing,
+  blocking,
   onClose,
   onReload,
   flash,
@@ -1646,6 +1675,8 @@ function Detail({
   /** Let an agent do it: a new task does this to-do and ticks it. */
   onHandOff: () => void;
   handing: boolean;
+  /** Every to-do by id (Waits for). */
+  blocking: Map<string, Blocking & Issue>;
   onClose: () => void;
   onReload: () => void;
   flash: (m: string, o?: { undo?: boolean }) => void;
@@ -1658,7 +1689,7 @@ function Detail({
   useEffect(() => setTitle(i.text), [i.text]);
   useEffect(() => setNotes(i.notes ?? ""), [i.notes]);
   const g = data.groups.find((x) => x.id === i.group);
-  const nameOf = (by: string) => (by === "agent" ? tr("Agent") : by === "taskdesk" ? "Taskdesk" : by === data.me ? tr("You") : data.people.find((p) => p.id === by)?.name ?? by);
+  const nameOf = (by: string) => (by === "agent" ? tr("Agent") : by === "taskdesk" ? "Dreamshift" : by === data.me ? tr("You") : data.people.find((p) => p.id === by)?.name ?? by);
   const due = i.due ?? "";
   const dueDay = due.slice(0, 10);
   const dueTime = hasTime(due) ? due.slice(11, 16) : "";
@@ -1672,7 +1703,7 @@ function Detail({
   return (
     <aside className="is-detail" aria-label={tr("To-do")}>
       <header className="is-d-top">
-        {g && <span className="is-gdot" style={{ background: g.color }} />}
+        {g && <Dot color={g.color} />}
         <span className="is-d-crumb">
           {g ? g.name : tr("No group")}
         </span>
@@ -1736,7 +1767,7 @@ function Detail({
           </Prop>}
           <Prop label={tr("Group")}>
             <span className="is-pick">
-            {g && <span className="is-gdot" style={{ background: g.color }} />}
+            {g && <Dot color={g.color} />}
             {newGroup ? (
               <Input
                 autoFocus
@@ -1776,7 +1807,7 @@ function Detail({
                   void onEdit({ group: v || null });
                 }}
                 ariaLabel={tr("Group")}
-                options={[{ value: "", label: tr("No group"), icon: <span className="is-gdot none" /> }, ...data.groups.map((x) => ({ value: x.id, label: x.name, icon: <span className="is-gdot" style={{ background: x.color }} /> })), { value: "+new", label: tr("New group…"), icon: <I.plus /> }]}
+                options={[{ value: "", label: tr("No group"), icon: <Dot tone="wait" /> }, ...data.groups.map((x) => ({ value: x.id, label: x.name, icon: <Dot color={x.color} /> })), { value: "+new", label: tr("New group…"), icon: <I.plus /> }]}
               />
             )}
             </span>
@@ -1801,6 +1832,9 @@ function Detail({
               }}
             />
           </Prop>}
+          <Prop label={tr("Waits for")} wrap>
+            <BlockedBy issue={i} all={data.issues} by={blocking} onChange={(ids) => void onEdit({ blockedBy: ids })} />
+          </Prop>
           <Prop label={tr("Due")}>
             <DatePick value={dueDay} onChange={(d) => setDue(d, d ? dueTime : "")} ariaLabel="Due day" placeholder={tr("No due date")} />
             {dueDay && <TimePick value={dueTime} onChange={(t) => setDue(dueDay, t)} ariaLabel="Due time" />}
@@ -1829,6 +1863,14 @@ function Detail({
               <p>{task.now?.text && (task.busy || task.status === "working") ? nowText(task.now) : serverText(task.title)}</p>
               <Button size="sm" onClick={() => onOpenTask(task)}>
                 {tr("Open the chat")}
+              </Button>
+            </>
+          ) : i.status !== "done" && i.status !== "canceled" && blockState(i, blocking) === "waiting" ? (
+            // Waits for: the agent starts by itself once every blocker is done.
+            <>
+              <div className="is-session-head">{i.agentWhenReady ? tr("An agent starts it when {keys} is done", { keys: waitsFor(i, blocking).join(", ") }) : tr("Waits for {keys}", { keys: waitsFor(i, blocking).join(", ") })}</div>
+              <Button size="sm" icon={i.agentWhenReady ? <I.close /> : <I.play />} disabled={handing} onClick={onHandOff} tip={i.agentWhenReady ? tr("Don't start it by itself · A") : tr("An agent starts it by itself once the rest is done · A")}>
+                {i.agentWhenReady ? tr("Don't start it by itself") : tr("Let an agent do it when ready")}
               </Button>
             </>
           ) : i.status !== "done" && i.status !== "canceled" ? (
@@ -1938,7 +1980,7 @@ function TagsPanel({ data, onClose, flash }: { data: IssueList; onClose: () => v
   type Tag = IssueList["labels"][number];
   async function change(before?: Tag, after?: { name: string; color?: string }) {
     if (busy || (after && !after.name.trim())) return;
-    if (after && data.labels.some((l) => l !== before && l.name.toLowerCase() === after.name.trim().toLowerCase())) {
+    if (after && duplicateLabel(data.labels, after.name, before)) {
       flash(tr("This tag already exists."));
       return;
     }

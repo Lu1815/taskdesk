@@ -4,7 +4,7 @@
 // to the next. The rules here are pure and shared with the server (server/snippets.ts checks with `cleanSnippet`);
 // tested in snippets.test.ts. The picker and the page are web/Snippets.tsx.
 import { fold, score, terms } from "./search.ts";
-import { parseAddrs, formatAddr } from "./mailview.ts";
+import { parseAddrs, formatAddr, splitAddressList } from "./mailview.ts";
 
 export type Snippet = {
   id: string;
@@ -21,7 +21,7 @@ export type Snippet = {
 export const MAX_SNIPPETS = 500;
 export const LIMITS = { name: 80, body: 20_000, subject: 300, rcpt: 2_000 } as const;
 
-/** The variables Taskdesk fills itself; every other {word} is a field the person fills in. */
+/** The variables Dreamshift fills itself; every other {word} is a field the person fills in. */
 export const KNOWN_VARS = ["first_name", "name", "my_name", "date"] as const;
 export type Vars = Partial<Record<(typeof KNOWN_VARS)[number], string>>;
 
@@ -53,7 +53,7 @@ export function cleanSnippet(raw: unknown, id: string, now = Date.now()): { snip
     if (v == null || v === "") continue;
     if (typeof v !== "string") return { error: `${f} must be text` };
     if (v.length > LIMITS.rcpt) return { error: `${f} is too long (at most ${LIMITS.rcpt} characters)` };
-    const clean = v.replace(/[\r\n]+/g, " ").trim().replace(/,\s*$/, "");
+    const clean = v.replace(/[\r\n]+/g, " ").trim().replace(/[,;]\s*$/, "");
     if (clean) out[f] = clean;
   }
   if (!out.body && !out.subject) return { error: "The snippet has no text." };
@@ -65,9 +65,11 @@ export function cleanSnippet(raw: unknown, id: string, now = Date.now()): { snip
  *  the dot ("Eng Lee", "Ing Berg", "Sig Hansen" are names). */
 const TITLES =
   /^(?:(?:dra?|profa?|mrs?|ms|herr|frau|sra?|srta|dott|mme|mlle|doña|dña)(?:(?:\.(?:ª|º|ra|ssa)|ª|º)(?:\.\s*|\s+|$)|\.\s*|\s+)|(?:eng|ing|sig)\.(?:(?:ª|º|ra|ssa)(?:\.\s*|\s+|$)|\s*))+/iu;
+/** A faculty or subject after Dr./Prof. ("Dr. med.", "Dr. rer. nat.", "Dr. h.c."), always with its dot so names like "Dr. Phil" stay intact. */
+const ACADEMIC = /^(?:(?:med|dent|jur|iur|phil|habil|ing)\.(?:\s*|$)|rer\.\s*(?:nat|soc|pol|hum)\.(?:\s*|$)|h\.\s*c\.(?:\s*|$))/i;
 
 /** A degree or suffix, which may follow a name after a comma. */
-const SUFFIX = /^(?:ph\.?d|mba|md|m\.?sc|b\.?sc|jr|sr)\.?$/i;
+const SUFFIX = /^(?:ph\.?d|mba|md|m\.?sc|b\.?sc|m\.d|d\.d\.s|d\.v\.m|j\.d|m\.b\.a|m\.eng|b\.eng|ll\.m|m\.a|m\.s|b\.a|b\.s|jr|sr)\.?$/i;
 
 /** A name without the comma parts that are only degrees, so "Doe, Jane" stays and "Jane Doe, PhD" loses ", PhD". */
 function dropSuffixes(name: string): string {
@@ -75,6 +77,28 @@ function dropSuffixes(name: string): string {
     .split(",")
     .filter((part, i) => i === 0 || !part.trim().split(/\s+/).every((w) => SUFFIX.test(w)))
     .join(",");
+}
+
+/** "Dr. med. Hans Weber" → "Hans Weber": strip titles and the faculty after Dr./Prof. */
+function stripTitles(part: string): string {
+  let s = part.trim();
+  let titled = false;
+  for (;;) {
+    const m = TITLES.exec(s);
+    if (m) {
+      s = s.slice(m[0].length);
+      titled = true;
+      continue;
+    }
+    if (titled) {
+      const a = ACADEMIC.exec(s);
+      if (a) {
+        s = s.slice(a[0].length);
+        continue;
+      }
+    }
+    return s;
+  }
 }
 
 /** The first name of a person from how a mail names them: "Jane Doe <jane@example.com>", "Doe, Jane", "jane.doe@…". */
@@ -86,7 +110,7 @@ export function firstNameOf(who: string): string {
   if (name.includes("@")) name = "";
   name = dropSuffixes(name)
     .split(",")
-    .map((part) => part.trim().replace(TITLES, ""))
+    .map(stripTitles)
     .join(",");
   if (name.includes(",")) name = name.split(",").slice(1).join(",").trim() || name.split(",")[0];
   let first = name.split(/\s+/).find((w) => /\p{L}/u.test(w)) ?? "";
@@ -113,7 +137,7 @@ export function fullNameOf(who: string): string {
 
 /** The variables of a compose: the first person it goes to, the person's own name and today's date. */
 export function varsFor(to: string, myName: string, now = new Date(), locale?: string): Vars {
-  const first = to.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((x) => x.trim()).find(Boolean) ?? "";
+  const first = splitAddressList(to).find((entry) => entry.trim()) ?? "";
   const v: Vars = { date: now.toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" }) };
   if (myName.trim()) v.my_name = myName.trim();
   if (first) {
@@ -135,7 +159,8 @@ export function varsIn(text: string): string[] {
 /** A text with the known variables filled in; a variable without a value and every field stay as {word}. */
 export function fillText(text: string, vars: Vars): string {
   return text.replace(VAR, (all, k: string) => {
-    const v = vars[k.toLowerCase() as keyof Vars];
+    const key = k.toLowerCase() as keyof Vars;
+    const v = Object.hasOwn(vars, key) ? vars[key] : undefined;
     return v ? v : all;
   });
 }
@@ -209,7 +234,7 @@ export function addRecipients(field: string, more: string | undefined): string {
   const seen = new Set(have.map((a) => a.email.toLowerCase()));
   const add = parseAddrs(more).filter((a) => a.email && !seen.has(a.email.toLowerCase()) && (seen.add(a.email.toLowerCase()), true));
   if (!add.length) return field;
-  const base = field.trim().replace(/,\s*$/, "");
+  const base = field.trim().replace(/[,;]\s*$/, "");
   return [base, ...add.map((a) => formatAddr(a))].filter(Boolean).join(", ");
 }
 

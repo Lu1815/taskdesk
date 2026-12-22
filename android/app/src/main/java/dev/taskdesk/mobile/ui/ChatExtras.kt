@@ -44,6 +44,10 @@ import androidx.compose.ui.unit.dp
 import dev.taskdesk.mobile.Bots
 import dev.taskdesk.mobile.RemindTimes
 import dev.taskdesk.mobile.VoiceOutbox
+import dev.taskdesk.mobile.Attachments
+import dev.taskdesk.mobile.OutboxRules
+import dev.taskdesk.mobile.Quotes
+import dev.taskdesk.mobile.TextOutbox
 import dev.taskdesk.mobile.api.BotStats
 import dev.taskdesk.mobile.api.Place
 import dev.taskdesk.mobile.api.TaskItem
@@ -130,7 +134,7 @@ private fun shownTile(t: ChatMenu.Tile, b: BotStats): String = when (t.label) {
 /** Bots.state in the app's language. */
 private fun botState(b: BotStats, now: Double = System.currentTimeMillis().toDouble()): String = when {
     b.needsYou -> tr("Needs you")
-    b.stuck != null -> tr("Stuck: {why}", "why" to b.stuck.why)
+    b.stuck != null -> tr("Stuck: {why}", "why" to tr(b.stuck.why))
     b.working -> tr("Working")
     b.nextWake != null && b.nextWake > now -> tr("Next wake {when}", "when" to shownWhen(b.nextWake.toLong()))
     else -> tr("Idle")
@@ -148,7 +152,7 @@ private fun shownWhen(at: Long, now: Long = System.currentTimeMillis(), zone: Zo
         days == 0L -> time
         days == 1L -> tr("tomorrow {time}", "time" to time)
         days in 2..6 -> t.format(java.time.format.DateTimeFormatter.ofPattern("EEE", loc)) + " $time"
-        else -> t.format(java.time.format.DateTimeFormatter.ofPattern("d. MMM", loc)) + " $time"
+        else -> t.format(java.time.format.DateTimeFormatter.ofPattern(if (dev.taskdesk.mobile.I18n.lang == dev.taskdesk.mobile.Lang.DE) "d. MMM" else "d MMM", loc)) + " $time"
     }
 }
 
@@ -234,6 +238,29 @@ fun OutboxBubble(item: VoiceOutbox.Item, onRetry: () -> Unit, onDelete: () -> Un
         if (item.failed != null) Row {
             TextButton(onClick = onRetry) { Text(tr("Retry")) }
             TextButton(onClick = onDelete) { Text(tr("Delete")) }
+        }
+    }
+}
+
+/** A text reply this phone has not handed over yet (TextOutbox): sending, or "Not sent" with Retry and Edit (its text
+ *  back into the reply box). One that got no answer goes out again by itself once the connection is back, and says so. */
+@Composable
+fun TextOutboxBubble(item: TextOutbox.Item, now: Long, onRetry: () -> Unit, onEdit: () -> Unit) {
+    val p = LocalPalette.current
+    val body = Attachments.split(Quotes.split(item.text).second.trim()).first.trim()
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Column(Modifier.widthIn(max = 320.dp).background(p.bubble, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(body, color = p.ink, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            if (!item.failed) ShimmerText(tr("Sending…"), style = MaterialTheme.typography.labelSmall)
+            else Row {
+                Text(tr("Not sent"), style = MaterialTheme.typography.labelSmall, color = p.danger)
+                // An older one goes only by Retry (OutboxRules.AUTO_RESEND_MS).
+                if (now - item.at <= OutboxRules.AUTO_RESEND_MS) Text(" · " + tr("Sends when you are back online"), style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
+            }
+        }
+        if (item.failed) Row {
+            TextButton(onClick = onRetry, modifier = Modifier.semantics { contentDescription = tr("Send it again") }) { Text(tr("Retry")) }
+            TextButton(onClick = onEdit, modifier = Modifier.semantics { contentDescription = tr("Edit: back into the reply box") }) { Text(tr("Edit")) }
         }
     }
 }

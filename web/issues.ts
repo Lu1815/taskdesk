@@ -24,8 +24,14 @@ export function cleanLabel(v: unknown): string | null {
   return s || null;
 }
 
+/** Check before recording Undo: adding a name the server already knows returns the existing tag. */
+export function duplicateLabel(labels: { name: string }[], name: string, before?: { name: string }): boolean {
+  const key = cleanLabel(name)?.toLowerCase();
+  return labels.some((l) => l !== before && l.name.toLowerCase() === key);
+}
+
 /** A short key for a group's issues: initials of several words ("Side project" → SP), else the first letters
- *  ("Taskdesk" → TAS), made unique against `taken` with a digit. */
+ *  ("Dreamshift" → TAS), made unique against `taken` with a digit. */
 export function groupKeyFor(name: string, taken: string[]): string {
   const words = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 ]/g, ' ').trim().split(/\s+/).filter(Boolean);
   let base = words.length > 1 ? words.map((w) => w[0]).join('').slice(0, 4) : (words[0] ?? 'G').slice(0, 3);
@@ -157,6 +163,13 @@ export function addFieldsFor(target: AddTarget, me: string): { status: IssueStat
   if (target.who === 'agent') return { status: 'backlog', assignee: null, startAgent: true };
   if (target.who === 'none') return { status: 'backlog', assignee: null };
   return { status: 'todo', assignee: target.who };
+}
+
+/** The new to-do a column's or section's + sends: all its target sets. A group section's own group goes before the group
+ *  filter (`filter`: a group's id, "all" or "none"), like on the phone apps. */
+export function addBodyFor(title: string, target: AddTarget, me: string, filter: string) {
+  const { startAgent: _, ...fields } = addFieldsFor(target, me);
+  return { title, tidy: true, ...(filter !== 'all' && filter !== 'none' ? { group: filter } : {}), ...fields };
 }
 
 /** The order inside a lane: urgent first by priority (none last), then the manual order (smaller first), newest first. */
@@ -379,9 +392,9 @@ export function visibleGroupIds(items: (Parameters<typeof recentEnough>[0] & { g
 }
 /** The group chips under the filter (web/issues.cases.json "mineGroups", also run by the phone apps): with several
  *  people Mine offers only the groups with a visible row of mine, so a group only someone else's to-dos use never
- *  shows; Everyone, or alone, every group (null). */
-export function mineGroupIds(items: (Parameters<typeof recentEnough>[0] & { group?: string; assignee: string | null })[], who: Who, me: string, team: boolean, simple: boolean, now: number, windowMs: number): Set<string> | null {
-  return team && who === 'mine' ? visibleGroupIds(items.filter((i) => shownFor(i, who, me, team, simple)), now, windowMs) : null;
+ *  shows; Everyone, or alone, every group (null). `made`: the groups just made with +, still empty. */
+export function mineGroupIds(items: (Parameters<typeof recentEnough>[0] & { group?: string; assignee: string | null })[], who: Who, me: string, team: boolean, simple: boolean, now: number, windowMs: number, made: string[] = []): Set<string> | null {
+  return team && who === 'mine' ? new Set([...made, ...visibleGroupIds(items.filter((i) => shownFor(i, who, me, team, simple)), now, windowMs)]) : null;
 }
 
 /** Display properties: what a row or card shows besides its title (Linear's chips). All on by default. */
@@ -434,6 +447,8 @@ export function issueBack(i: Issue, f: IssueFields): IssueFields {
   if (f.remind !== undefined) b.remind = i.remind ?? [];
   if (f.order !== undefined) b.order = i.order;
   if (f.taskId !== undefined) b.taskId = i.taskId ?? null;
+  if (f.blockedBy !== undefined) b.blockedBy = i.blockedBy ?? [];
+  if (f.agentWhenReady !== undefined) b.agentWhenReady = !!i.agentWhenReady;
   return b;
 }
 
@@ -443,7 +458,7 @@ const plain: Tr = (k, v) => (v ? k.replace(/\{(\w+)\}/g, (m, x: string) => (x in
 
 /** What a change did, for the toast: "Moved “Buy milk” to Done". */
 export function issueChangeText(i: Issue, f: IssueFields, tr: Tr = plain): string {
-  const q = `“${i.text.length > 40 ? `${i.text.slice(0, 39)}…` : i.text}”`;
+  const q = `“${i.text.length > 40 ? `${clip(i.text, 39)}…` : i.text}”`;
   if (f.status !== undefined && f.status !== i.status) return tr('Moved {q} to {status}', { q, status: tr(STATUS_NAMES[f.status]) });
   if (f.assignee !== undefined && f.assignee !== i.assignee) return tr('Changed who does {q}', { q });
   if (f.title !== undefined) return tr('Renamed {q}', { q });
@@ -453,6 +468,52 @@ export function issueChangeText(i: Issue, f: IssueFields, tr: Tr = plain): strin
   if (f.group !== undefined) return tr('Moved {q} to another group', { q });
   if (f.due !== undefined) return tr('Changed the due date of {q}', { q });
   if (f.remind !== undefined) return tr('Changed the reminders of {q}', { q });
+  if (f.blockedBy !== undefined) return tr('Changed what {q} waits for', { q });
+  if (f.agentWhenReady !== undefined) return f.agentWhenReady ? tr('{q} starts with an agent when ready', { q }) : tr('{q} no longer starts by itself', { q });
   if (f.order !== undefined) return tr('Moved {q}', { q });
   return tr('Changed {q}', { q });
 }
+
+// ---------- waits for (docs/todos.md "Waits for") ----------
+// A to-do can wait for other to-dos (`blockedBy`: their ids). The rules are shared with the phone apps
+// (web/issues.cases.json `blockers`; iPhone `IssueRules.swift`, Android `IssueRules.kt`).
+
+export type Blocking = { id: string; key: string; status: string; blockedBy?: string[] };
+/** free: no blocker (left); waiting: one is still open; ready: all are done; canceled: none open, one is Won't do (it does not start). */
+export type BlockState = 'free' | 'waiting' | 'ready' | 'canceled';
+const isClosed = (s: string) => s === 'done' || s === 'canceled';
+/** Its blockers that are still there (a deleted one no longer blocks). */
+const blockersOf = <T extends Blocking>(i: Blocking, byId: Map<string, T>): T[] => (i.blockedBy ?? []).flatMap((id) => byId.get(id) ?? []);
+
+export function blockState(i: Blocking, byId: Map<string, Blocking>): BlockState {
+  const bs = blockersOf(i, byId);
+  if (!bs.length) return 'free';
+  if (bs.some((b) => !isClosed(b.status))) return 'waiting';
+  return bs.some((b) => b.status === 'canceled') ? 'canceled' : 'ready';
+}
+
+/** The keys it still waits for ("Waits for TAS-9"), in the order they were added. */
+export const waitsFor = (i: Blocking, byId: Map<string, Blocking>): string[] => blockersOf(i, byId).filter((b) => !isClosed(b.status)).map((b) => b.key);
+
+/** The keys of its blockers that are Won't do ("TAS-9 won't be done"). */
+export const canceledBlockers = (i: Blocking, byId: Map<string, Blocking>): string[] => blockersOf(i, byId).filter((b) => b.status === 'canceled').map((b) => b.key);
+
+/** Would `id` blocked by `blockers` make a loop (itself, or a blocker that waits for it, however far)? */
+export function makesLoop(id: string, blockers: string[], byId: Map<string, Blocking>): boolean {
+  const seen = new Set<string>();
+  const stack = [...blockers];
+  while (stack.length) {
+    const b = stack.pop()!;
+    if (b === id) return true;
+    if (seen.has(b)) continue;
+    seen.add(b);
+    stack.push(...(byId.get(b)?.blockedBy ?? []));
+  }
+  return false;
+}
+
+/** What a to-do can be blocked by in the picker: another one that is still open and would make no loop. */
+export const blockerChoices = <T extends Blocking>(i: Blocking, all: T[], byId: Map<string, Blocking>): T[] =>
+  all.filter((b) => b.id !== i.id && !isClosed(b.status) && !(i.blockedBy ?? []).includes(b.id) && !makesLoop(i.id, [b.id], byId));
+
+export const byIdOf = <T extends Blocking>(all: T[]): Map<string, T> => new Map(all.map((x) => [x.id, x]));

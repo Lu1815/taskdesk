@@ -3,7 +3,7 @@ package dev.taskdesk.mobile
 import dev.taskdesk.mobile.api.Issue
 
 /**
- * The To-dos tab's rules (web/issues.ts, the web's To-dos page web/Issues.tsx, ios/Taskdesk/Issues.swift): statuses,
+ * The To-dos tab's rules (web/issues.ts, the web's To-dos page web/Issues.tsx, ios/Dreamshift/Issues.swift): statuses,
  * the board's lanes, the list's order, the filters, the search and the simple checklist's sections. To-dos are things
  * people do: what agents do (each task's own issue) never shows (`forPeople`). Pure, tested in IssueRulesTest.
  */
@@ -21,6 +21,51 @@ object IssueRules {
     /** A priority's name in the app's language. */
     fun priorityName(p: Int) = tr(PRIORITIES.getOrElse(p) { PRIORITIES[0] })
     fun closed(i: Issue) = i.status == "done" || i.status == "canceled"
+
+    // Waits for (web/issues.ts blockState, waitsFor, canceledBlockers, makesLoop, blockerChoices; web/issues.cases.json
+    // `blockers`, also run by the web and the iPhone).
+    enum class BlockState { FREE, WAITING, READY, CANCELED }
+    private fun isClosed(s: String) = s == "done" || s == "canceled"
+    /** Its blockers that are still there (a deleted one no longer blocks). */
+    private fun blockers(i: Issue, by: Map<String, Issue>) = i.blockedBy.orEmpty().mapNotNull { by[it] }
+    fun byId(all: List<Issue>): Map<String, Issue> = all.associateBy { it.id }
+    fun blockState(i: Issue, by: Map<String, Issue>): BlockState {
+        val bs = blockers(i, by)
+        return when {
+            bs.isEmpty() -> BlockState.FREE
+            bs.any { !isClosed(it.status) } -> BlockState.WAITING
+            bs.any { it.status == "canceled" } -> BlockState.CANCELED
+            else -> BlockState.READY
+        }
+    }
+    /** The keys it still waits for ("Waits for TAS-9"). */
+    fun waitsFor(i: Issue, by: Map<String, Issue>) = blockers(i, by).filter { !isClosed(it.status) }.map { it.key }
+    /** The keys of its blockers that are Won't do. */
+    fun canceledBlockers(i: Issue, by: Map<String, Issue>) = blockers(i, by).filter { it.status == "canceled" }.map { it.key }
+    /** Would `id` blocked by `set` make a loop (itself, or a blocker that waits for it, however far)? */
+    fun makesLoop(id: String, set: List<String>, by: Map<String, Issue>): Boolean {
+        val seen = mutableSetOf<String>()
+        val stack = ArrayDeque(set)
+        while (stack.isNotEmpty()) {
+            val b = stack.removeLast()
+            if (b == id) return true
+            if (!seen.add(b)) continue
+            stack.addAll(by[b]?.blockedBy.orEmpty())
+        }
+        return false
+    }
+    /** What the picker offers: another open to-do, not yet a blocker, that makes no loop. */
+    fun blockerChoices(i: Issue, all: List<Issue>, by: Map<String, Issue>) =
+        all.filter { it.id != i.id && !isClosed(it.status) && it.id !in i.blockedBy.orEmpty() && !makesLoop(i.id, listOf(it.id), by) }
+    /** The row's chip: "Waits for TAS-9", or "TAS-9 won't be done" (second: off); null when it waits for nothing. */
+    fun waitLabel(i: Issue, by: Map<String, Issue>): Pair<String, Boolean>? {
+        if (closed(i) || i.blockedBy.isNullOrEmpty()) return null
+        return when (blockState(i, by)) {
+            BlockState.WAITING -> tr("Waits for {keys}", "keys" to waitsFor(i, by).joinToString(", ")) to false
+            BlockState.CANCELED -> tr("{keys} won't be done", "keys" to canceledBlockers(i, by).joinToString(", ")) to true
+            else -> null
+        }
+    }
 
     /** The board's lanes; the phone shows one at a time (segments Todo · I do it · Done; `boardLanes`). No agents' lane. */
     enum class Lane(private val en: String) {
@@ -202,10 +247,11 @@ object IssueRules {
 
     /** The group chips under the filter (web/issues.ts mineGroupIds, web/issues.cases.json "mineGroups"): with several
      *  people Mine offers only the groups with a to-do of mine on screen (open, or done within the window; "none" for
-     *  one without a group), so a group only someone else's to-dos use never shows; Everyone, or alone, every group (null). */
-    fun mineGroupIds(items: List<Issue>, who: Who, me: String, team: Boolean, simple: Boolean, now: Double = System.currentTimeMillis().toDouble(), windowMs: Double): Set<String>? =
+     *  one without a group), plus groups just made with + in this session (`made`), so a group only someone else's
+     *  to-dos use never shows; Everyone, or alone, every group (null). */
+    fun mineGroupIds(items: List<Issue>, who: Who, me: String, team: Boolean, simple: Boolean, now: Double = System.currentTimeMillis().toDouble(), windowMs: Double, made: List<String> = emptyList()): Set<String>? =
         if (!team || who != Who.MINE) null
-        else items.filter { shownFor(it, who, me, team, simple) && recentEnough(it, now, windowMs) }.map { it.group?.takeIf { g -> g.isNotEmpty() } ?: "none" }.toSet()
+        else made.toSet() + items.filter { shownFor(it, who, me, team, simple) && recentEnough(it, now, windowMs) }.map { it.group?.takeIf { g -> g.isNotEmpty() } ?: "none" }.toSet()
 
     /** Done within the window (the Done lane without "Show older"). */
     fun recentDone(i: Issue, now: Double = System.currentTimeMillis().toDouble(), windowMs: Double = RECENT_MS) = now - (i.doneAt ?: i.updatedAt) < windowMs
@@ -311,6 +357,7 @@ object IssueRules {
         "title" to i.text, "notes" to i.notes.orEmpty(), "priority" to i.priority, "labels" to i.labels,
         "group" to i.group, "assignee" to i.assignee, "status" to i.status, "order" to i.order,
         "due" to i.due, "remind" to i.remind.orEmpty(),
+        "blockedBy" to i.blockedBy.orEmpty(), "agentWhenReady" to (i.agentWhenReady == true),
     ).filterKeys { it in keys || (it == "remind" && "due" in keys) }
 
     /** What shows: the who filter, the group chip (null: all) and the search. */

@@ -23,7 +23,10 @@ process.env.TASKDESK_MAC_FAILOVER = '0';
 process.env.SHELL = '/bin/sh';
 fs.writeFileSync(
   path.join(data, 'people.json'),
-  JSON.stringify({ people: [{ id: 'ann', name: 'Ann', logins: ['ann@example.com'], linuxUser: 'td-ann', admin: true, git: { name: 'ann', email: 'ann@example.com' }, gateway: { port: 7400 }, accountOrder: [], allowAgentWake: 'no' }] }),
+  JSON.stringify({ people: [
+    { id: 'ann', name: 'Ann', logins: ['ann@example.com'], linuxUser: 'td-ann', admin: true, git: { name: 'ann', email: 'ann@example.com' }, gateway: { port: 7400 }, accountOrder: [], allowAgentWake: 'no' },
+    { id: 'bob', name: 'Bob', logins: ['bob@example.com'], linuxUser: 'td-bob', admin: false, git: { name: 'bob', email: 'bob@example.com' }, gateway: { port: 7401 }, accountOrder: [], allowAgentWake: 'no' },
+  ] }),
 );
 // An ACP agent whose command the computer does not have (agentready.ts): it never runs there.
 fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([{ id: 'muse', kind: 'acp', agent: 'muse-code', name: 'Muse Code', models: [''] }]));
@@ -42,7 +45,7 @@ const runner = await import('./runner.ts');
 const placement = await import('./placement.ts');
 const { asPerson, saveSettings } = await import('./settings.ts');
 
-mc.setWhois(async () => ({ node: { id: 'nMac', name: 'anns-mac' }, os: 'macOS', login: 'ann@example.com' }));
+mc.setWhois(async () => ({ node: { id: 'nMac', name: 'anns-mac' }, os: 'macOS', login: 'ann@taskdesk.invalid' }));
 const { markSocketConn } = await import('./routes/router.ts');
 const server = http.createServer((_q, r) => r.end());
 server.on('connection', markSocketConn);
@@ -82,8 +85,10 @@ test('the computer says which agent CLIs it has; one it lacks never runs there',
   assert.equal(agents.claude?.cli, true, 'the fake claude in ~/.local/bin');
   assert.equal(agents.muse?.cli, false);
   const muse = providers.getProvider('muse');
-  const host = mc.macStatus('ann').host!;
-  assert.equal(macplace.macAgentProblem(muse, 'ann'), `Muse Code is not installed on ${host}: install it and sign in there.`);
+  // People read the computer's display name ("Ann’s MacBook Air"), which can differ from its hostname.
+  const name = mc.macStatusOf('ann').label;
+  assert.ok(name, 'the computer has a display name');
+  assert.equal(macplace.macAgentProblem(muse, 'ann'), `Muse Code is not installed on ${name}: install it and sign in there.`);
   assert.equal(macplace.macAgentProblem(providers.getProvider('claude'), 'ann'), null);
   assert.equal(runner.fitsPlace(muse, { place: 'my-mac', owner: 'ann' }), false, 'no automatic move onto it there');
   // A task already there: the turn stops with the reason, never a usage limit, and stays (its work may not be pushed).
@@ -123,7 +128,7 @@ test("the person's task limit on the computer (macTasks): full at 1, room again 
     asPerson('ann', () => saveSettings({ macTasks: 1 }));
     const t = newTask();
     await say(t.id, t.prompt);
-    assert.match(store.getTask(t.id)!.placeWait!.reason, /1 of 1 chats already work on your computer/);
+    assert.match(store.getTask(t.id)!.placeWait!.reason, /1 of 1 chat already works on your computer/);
     asPerson('ann', () => saveSettings({ macTasks: 2 }));
     await runner.retryPlaceWaits();
     await until('started on the computer', () => store.getTask(t.id)?.place === 'my-mac');
@@ -132,7 +137,7 @@ test("the person's task limit on the computer (macTasks): full at 1, room again 
     asPerson('ann', () => saveSettings({ macTasks: 1 }));
     const t2 = newTask('Second waiting task');
     await say(t2.id, t2.prompt);
-    assert.match(store.getTask(t2.id)!.placeWait!.reason, /\d+ of 1 chats already work on your computer/);
+    assert.match(store.getTask(t2.id)!.placeWait!.reason, /\d+ of 1 chat already works? on your computer/);
     asPerson('ann', () => saveSettings({ macTasks: null }));
     await runner.retryPlaceWaits();
     await until('started on the computer with no limit', () => store.getTask(t2.id)?.place === 'my-mac');
@@ -162,7 +167,7 @@ test('two tasks starting together share one Mac slot; stopping the first frees i
     const first = say(a.id, a.prompt);
     await until('first folder check', () => checking);
     await say(b.id, b.prompt);
-    assert.match(store.getTask(b.id)?.placeWait?.reason ?? '', /1 of 1 chats/);
+    assert.match(store.getTask(b.id)?.placeWait?.reason ?? '', /1 of 1 chat already works/);
     assert.equal(store.getTask(b.id)?.place, undefined);
     runner.stop(a.id);
     await runner.retryPlaceWaits();
@@ -215,6 +220,93 @@ test('a waiting turn reserves the Mac while preparing its folder and frees the s
     runner.stop(a.id);
     runner.stop(b.id);
     asPerson('ann', () => saveSettings({ macTasks: 3 }));
+  }
+});
+
+test('a slow computer stalls no server turn, and an older memory-held turn keeps its memory start while it clones', async () => {
+  const { load, macFolder } = placement.placementDeps;
+  const a = newTask();
+  const other = path.join(dir, 'homes', 'td-bob', 'repo');
+  fs.mkdirSync(other, { recursive: true });
+  const b = store.createTask({ prompt: 'Check tests', cwd: other, model: 'claude-sonnet-4-5', owner: 'bob', createdBy: { kind: 'person', person: 'bob' } });
+  const c = newTask();
+  const d = newTask();
+  let pressure = true;
+  let calls = 0;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  placement.placementDeps.load = () => ({ ...load(), psiFull60: pressure ? 68 : 0 });
+  placement.placementDeps.macFolder = async () => {
+    calls++;
+    await blocked;
+    throw new Error('clone failed');
+  };
+  let retry: Promise<void> | undefined;
+  try {
+    asPerson('ann', () => saveSettings({ useMac: 'off' }));
+    await say(a.id, a.prompt);
+    await asPerson('bob', () => runner.send(b.id, b.prompt, 'continue', 'person', undefined, { person: 'bob' }));
+    await asPerson('ann', () => runner.send(c.id, 'wake up', 'continue', 'system'));
+    await asPerson('ann', () => runner.send(d.id, 'reminder', 'continue', 'system'));
+    const now = Date.now();
+    for (const [i, t] of [a, b, c, d].entries()) {
+      const held = store.getTask(t.id)!.placeWait!;
+      assert.equal(held.reason, placement.MEMORY_WAIT);
+      store.updateTask(t.id, { placeWait: { ...held, since: now - 4 + i } });
+    }
+    // d waits for another reason than memory: nothing on the computer holds it back.
+    store.updateTask(d.id, { placeWait: { ...store.getTask(d.id)!.placeWait!, reason: 'your computer is offline' } });
+    asPerson('ann', () => saveSettings({ useMac: 'prefer' }));
+    pressure = false;
+    retry = runner.retryPlaceWaits();
+    await until('clone started', () => calls > 0);
+    assert.equal(store.getTask(d.id)!.placeWait, null, 'a turn that needs no memory start goes on while the clone runs');
+    assert.ok(store.getTask(b.id)!.placeWait, 'another person’s younger turn does not take the memory start ahead of a');
+    assert.ok(store.getTask(c.id)!.placeWait, 'nor does a younger system turn');
+    await runner.retryPlaceWaits();
+    assert.ok(store.getTask(b.id)!.placeWait, 'not in a later retry either while a still clones');
+    assert.ok(store.getTask(c.id)!.placeWait);
+    assert.equal(calls, 1, 'the busy computer is not asked twice');
+    release();
+    await retry;
+    assert.equal(store.getTask(a.id)!.placeWait, null, 'the clone failed: a starts here, first in line');
+    assert.ok(texts(a.id).some((x) => x.includes('clone failed')));
+    await runner.retryPlaceWaits();
+    assert.equal(store.getTask(b.id)!.placeWait, null, 'then the next oldest');
+    assert.ok(store.getTask(c.id)!.placeWait, 'one memory start per retry');
+    await runner.retryPlaceWaits();
+    assert.equal(store.getTask(c.id)!.placeWait, null);
+  } finally {
+    release();
+    await retry;
+    placement.placementDeps.load = load;
+    placement.placementDeps.macFolder = macFolder;
+    asPerson('ann', () => saveSettings({ useMac: 'busy' }));
+    for (const t of [a, b, c, d]) runner.stop(t.id);
+  }
+});
+
+test('a priority turn with Use when busy keeps its place ahead of a system turn once the server has room', async () => {
+  const { load } = placement.placementDeps;
+  const urgent = newTask();
+  const normal = newTask();
+  let pressure = true;
+  placement.placementDeps.load = () => ({ ...load(), cpuPct5: 5, psiFull60: pressure ? 68 : 0 });
+  try {
+    asPerson('ann', () => saveSettings({ useMac: 'off' }));
+    await asPerson('ann', () => runner.send(normal.id, 'reminder', 'continue', 'system'));
+    await say(urgent.id, urgent.prompt);
+    store.updateTask(urgent.id, { priority: { at: Date.now(), until: null } });
+    asPerson('ann', () => saveSettings({ useMac: 'busy' }));
+    pressure = false;
+    await runner.retryPlaceWaits();
+    assert.equal(store.getTask(urgent.id)!.placeWait, null, 'the paired computer is not needed');
+    assert.ok(store.getTask(normal.id)!.placeWait);
+  } finally {
+    placement.placementDeps.load = load;
+    asPerson('ann', () => saveSettings({ useMac: 'busy' }));
+    runner.stop(urgent.id);
+    runner.stop(normal.id);
   }
 });
 
@@ -308,6 +400,29 @@ test('Start now starts a waiting task on the server; Stop drops the wait', async
   assert.ok(store.getTask(b.id)?.placeWait);
   runner.stop(b.id);
   assert.equal(store.getTask(b.id)?.placeWait ?? null, null);
+});
+
+test('Stop keeps the messages of a turn that waits for room: Queued, each on its own, for the next turn', async () => {
+  agent.stopMacAgent();
+  await until('offline', () => !mc.macConnected('ann'));
+  const t = newTask();
+  await say(t.id, 'Use the dark blue');
+  await say(t.id, 'and keep the old logo');
+  assert.ok(store.getTask(t.id)?.placeWait, 'waiting for room');
+  runner.stop(t.id);
+  assert.equal(store.getTask(t.id)?.placeWait ?? null, null);
+  assert.deepEqual(store.getTask(t.id)?.unread?.map((m) => m.text), ['Use the dark blue', 'and keep the old logo']);
+  const bubbles = () => store.getEvents(t.id).flatMap((e) => (e.kind === 'user' && !e.hidden ? [e] : []));
+  assert.ok(bubbles().every((e) => e.queued), 'both show Queued');
+  // Cancel on one leaves the other.
+  await runner.cancelQueued(t.id, bubbles()[0].id);
+  assert.deepEqual(store.getTask(t.id)?.unread?.map((m) => m.text), ['and keep the old logo']);
+  // The next message (Resume sends "Continue.") takes it along, first. No model is connected here, so that turn gives
+  // both back, in the order it would have read them.
+  await say(t.id, 'Continue.');
+  assert.equal(runner.startHeld(t.id), true);
+  await until('the next turn took both', () => store.getTask(t.id)?.unread?.map((m) => m.text).join('|') === 'and keep the old logo|Continue.');
+  runner.stop(t.id);
 });
 
 test('waiting too long: it starts on the server', async () => {

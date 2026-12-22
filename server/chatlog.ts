@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { insideReal } from './authz.ts';
 import { DATA_DIR, getEvents, listTasks, type ChatEvent } from './store.ts';
+import { clip } from '../web/imagerefs.ts';
 
 export type ChatEntry = {
   /** ms */
@@ -191,7 +192,8 @@ export function readThreads(notes: string, home?: string): string {
     const file = path.join(notes, 'threads.md');
     if (home && !insideReal(home, file)) return '';
     const t = fs.readFileSync(file, 'utf8').trim();
-    return t.length > THREADS_MAX ? `${t.slice(0, THREADS_MAX)}\n[… cut: keep threads.md under ${THREADS_MAX} characters]` : t;
+    // clip, not slice: the agent never reads half an emoji.
+    return t.length > THREADS_MAX ? `${clip(t, THREADS_MAX)}\n[… cut: keep threads.md under ${THREADS_MAX} characters]` : t;
   } catch {
     return '';
   }
@@ -207,7 +209,7 @@ export function chatContext(person: string | null, notes: string, name: string, 
       ? 'Your context was just compacted. To go on without gaps, here again are the open threads and the chat of the last two days.'
       : 'This is a new session of the WhatsApp chat (a new chat day). Your earlier sessions are not in your context; here are the open threads and the chat of the last two days.';
   return [
-    `[Taskdesk: ${head} Everything older is in the chat log: when ${name} refers to something that is not below, search the chat first (\`chat_search\`, \`chat_read\`), before mail or other sources.`,
+    `[Dreamshift: ${head} Everything older is in the chat log: when ${name} refers to something that is not below, search the chat first (\`chat_search\`, \`chat_read\`), before mail or other sources.`,
     `Open threads (${path.join(notes, 'threads.md')}):\n${threads || '(none yet)'}`,
     `The chat, last two days (oldest first):\n${recent.length ? renderChat(recent, name, 60_000, tz) : '(no messages)'}`,
     ']',

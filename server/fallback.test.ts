@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LimitBook, byRoom, cappedUntil, exhaustedUntil, overWindowCap, fallbackOf, firstLive, isSubscription, limitMarkOf, limitNote, orderSubscriptions, pickFallback, quotaText, rankFallbacks, resetsIn, roomOf, signedOutError, switchModeOf, tierModels, moveUpTarget, walkOrder } from './fallback.ts';
+import { replacementsFor, kindOfRemoved, LimitBook, byRoom, cappedUntil, exhaustedUntil, overWindowCap, fallbackOf, firstLive, isSubscription, limitMarkOf, limitNote, orderSubscriptions, pickFallback, quotaText, rankFallbacks, resetsIn, roomOf, signedOutError, switchModeOf, tierModels, moveUpTarget, walkOrder } from './fallback.ts';
 
 const c = (id: string, ready = true) => ({ id, ready });
 const none = () => false;
@@ -21,6 +21,13 @@ test('resetsIn reads Antigravity, Codex and general API reset durations', () => 
   assert.equal(resetsIn('Too many requests, retry in 45s'), 45_000);
   assert.equal(resetsIn('Available again in 1 day 3 hrs'), (24 + 3) * 3600_000);
   assert.equal(resetsIn('quota reached'), null);
+});
+
+test("resetsIn reads Codex's clock time in the zone Codex runs in", () => {
+  const now = Date.UTC(2026, 11, 21, 12, 0); // 12:00 UTC, 04:00 in Los Angeles
+  const text = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:04 PM.";
+  assert.equal(resetsIn(text, 'America/Los_Angeles', now), Date.UTC(2026, 11, 21, 23, 4) - now);
+  assert.equal(resetsIn("You've hit your usage limit. … or try again at Dec 22nd, 2026 1:57 AM.", 'America/Los_Angeles', now), Date.UTC(2026, 11, 22, 9, 57) - now);
 });
 
 test('resetsIn reads milliseconds and decimal seconds, as OpenAI-compatible APIs word a short rate limit', () => {
@@ -256,4 +263,22 @@ test('overWindowCap and cappedUntil: a Codex/Antigravity account stops at its us
   assert.equal(cappedUntil(w, { fiveHour: 50 }, now), now + 3 * 60_000, 'checked again within 3 min');
   assert.equal(cappedUntil([{ window: '5h', pct: 60, resetsAt: now + 30_000 }], { fiveHour: 50 }, now), now + 30_000);
   assert.equal(cappedUntil(w, { fiveHour: 90 }, now), null);
+});
+
+test('removed provider: the closest replacement, same kind first, then the same engine only where auto', () => {
+  const kinds = { claude: { engine: 'claude' }, codex: { engine: 'codex' }, antigravity: { engine: 'antigravity' }, openrouter: { engine: 'claude' } };
+  assert.equal(kindOfRemoved('codex', Object.keys(kinds)), 'codex');
+  assert.equal(kindOfRemoved('codex-2', Object.keys(kinds)), 'codex');
+  assert.equal(kindOfRemoved('my-endpoint', Object.keys(kinds)), null);
+  const cs = [
+    { id: 'claude', kind: 'claude', engine: 'claude', usable: true, auto: true },
+    { id: 'codex-2', kind: 'codex', engine: 'codex', usable: true, auto: true },
+    { id: 'codex-3', kind: 'codex', engine: 'codex', usable: false, auto: true },
+    { id: 'or', kind: 'openrouter', engine: 'claude', usable: true, auto: false },
+  ];
+  assert.deepEqual(replacementsFor('codex', kinds, cs), ['codex-2'], 'the same kind; not-ready ones and other engines stay out');
+  assert.deepEqual(replacementsFor('openrouter-9', kinds, cs), ['or', 'claude'], 'the same kind first, then the same engine where auto');
+  assert.deepEqual(replacementsFor('claude-x', kinds, cs), [], 'an id of no known kind is the person\'s pick');
+  assert.deepEqual(replacementsFor('antigravity', kinds, cs), [], 'another engine family is the person\'s pick');
+  assert.deepEqual(replacementsFor('codex', kinds, cs.map((c) => ({ ...c, usable: c.kind !== 'codex' }))), [], 'no Codex left: nothing else is taken');
 });

@@ -4,7 +4,7 @@ paths:
   - "web/exportmd.test.ts"
   - "server/routes/tasks.ts"
   - "server/mobile.ts"
-  - "ios/Taskdesk/TaskDetailView.swift"
+  - "ios/Dreamshift/TaskDetailView.swift"
   - "android/app/src/main/java/dev/taskdesk/mobile/ui/ChatScreen.kt"
 ---
 
@@ -12,6 +12,7 @@ Export as Markdown: a task's chat as a `.md` file, on every client. The server r
 
 - What goes in: what the chat shows. Title (`#`), folder (`Folder:`, not for incognito tasks), the person's messages (quotes, attachments as paths, picked elements; a message that only picked a card's option or a next step is left out, the card shows it), the agent's replies (citations cleaned, replies around tool runs joined), question and decision cards with the pick and note, done cards with to-dos and picked steps, errors. Never tool calls, commands, status, orchestrator, activity, compaction or slash rows, and no hidden (`rewound`, `cancelled`, `replaced`) events.
 - List each picked element once between the person's text and the attachments, even when the text mentions its image. Use the image number when present and the short description from `splitPicks` as inline code. Leave out the page URL, selector, component source and full HTML.
+- An unfinished top-level Markdown fence in a chat message or done summary is closed at that block’s boundary so the following checklist or chat turns stay visible.
 - Web and desktop app: M, the chat's ⋯ menu and ⌘K "Export as Markdown" (`exportMarkdown` in `web/App.tsx`, `api.exportMarkdown` saves the file; the desktop app puts it straight into Downloads, no Save dialog, `electron/downloads.cjs`), in the `?` help under "This chat".
 - iPhone: the task's ⋯ menu › Export as Markdown fetches the route and opens the share sheet with the file (`exportMarkdown`, `ExportedFile` in `TaskDetailView.swift`).
 - Android: the chat menu › Export as Markdown (`TaskActions.exportMarkdown`, `Store.exportMarkdown`): the file in `cache/export` through the FileProvider and an `ACTION_SEND` chooser.

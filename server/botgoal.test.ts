@@ -7,13 +7,18 @@ const ok = (result: ReturnType<typeof changeGoal>) => {
   assert.ok(!('error' in result));
   return result;
 };
-test('goal proposal, owner approval, bounded runs, missing data and stop preserve unrelated jobs', () => {
+test('goal proposal, tracking by bot or owner, owner optimization approval, bounded runs, missing data and stop preserve unrelated jobs', () => {
   const jobs = [{ id: 'old', cron: '0 9 * * *', nextRunAt: 1, prompt: 'Other work' }];
   const g = ok(changeGoal(undefined, jobs, proposal, false, 'UTC')).goal!;
   const id = g.id;
-  assert.ok('error' in changeGoal(g, jobs, { action: 'track', id }, false, 'UTC'));
-  const tracked = ok(changeGoal(g, jobs, { action: 'track', id }, true, 'UTC'));
+  // A Bot can enable tracking directly once a baseline is measured (or propose with tracking: true).
+  const tracked = ok(changeGoal(g, jobs, { action: 'track', id }, false, 'UTC'));
+  assert.equal(tracked.goal!.tracking, true);
   assert.equal(tracked.jobs[1].cron, '1 9 * * *');
+  const direct = ok(changeGoal(undefined, jobs, { ...proposal, tracking: true }, false, 'UTC'));
+  assert.equal(direct.goal!.tracking, true);
+  assert.equal(direct.jobs.length, 2);
+  assert.ok('error' in changeGoal(undefined, jobs, { ...proposal, value: null, note: 'No rows', tracking: true }, false, 'UTC'));
   assert.match(goalRun(tracked.goal!, 'bot').prompt, /Measurement only/);
   const change = (action: string, owner = true, goal = tracked.goal!, fields = {}) =>
     changeGoal(goal, tracked.jobs, { action, id, ...fields }, owner, 'UTC');
@@ -115,7 +120,7 @@ test('tracking confirms the exact previewed first check and detects a newly occu
   assert.equal(preview.nextRunAt, Date.parse('2026-12-15T08:00:00Z'));
   assert.equal(g.tracking, false);
   const confirmation = { action: 'track', id: g.id, firstCheck: preview.nextRunAt };
-  assert.ok('error' in trackingJob(g, [], false, tz, now));
+  assert.ok(!('error' in trackingJob(g, [], false, tz, now)));
   assert.ok('error' in changeGoal(g, [{ ...preview, id: 'another-goal' }], confirmation, true, tz, now));
   assert.ok('error' in changeGoal(g, [], confirmation, true, tz, preview.nextRunAt));
   const tracked = ok(changeGoal(g, [], confirmation, true, tz, now));
@@ -240,4 +245,27 @@ test('propose and history accept chronological historical readings, validate tim
   // Pending null baseline rejects history until measured.
   const pending = ok(changeGoal(undefined, [], { ...proposal, value: null, note: 'No runs yet' }, false, 'UTC', now)).goal!;
   assert.ok('error' in changeGoal(pending, [], { action: 'history', id: pending.id, readings: [{ at: d1, value: 10 }] }, false, 'UTC', now));
+});
+
+test('the tracking job title cut at 48 keeps a whole emoji', () => {
+  const now = Date.now();
+  const g = ok(changeGoal(undefined, [], { ...proposal, metric: `${'m'.repeat(47)}📅` }, false, 'UTC', now)).goal!;
+  const job = trackingJob(g, [], true, 'UTC', now);
+  assert.ok(!('error' in job));
+  assert.equal(job.title, 'm'.repeat(47));
+});
+
+test('goal text limits keep whole emoji after normalizing whitespace', () => {
+  const crossing = (limit: number) => 'x'.repeat(limit - 1) + '📅';
+  const input = { ...proposal, metric: crossing(80), unit: crossing(16), source: crossing(240), description: crossing(240), note: crossing(180) };
+  const g = ok(changeGoal(undefined, [], input, false, 'UTC')).goal!;
+  assert.equal(g.metric, 'x'.repeat(79));
+  assert.equal(g.unit, 'x'.repeat(15));
+  assert.equal(g.source, 'x'.repeat(239));
+  assert.equal(g.description, 'x'.repeat(239));
+  assert.equal(g.readings[0].note, 'x'.repeat(179));
+
+  const exact = 'x'.repeat(13) + ' 📅';
+  const fit = ok(changeGoal(undefined, [], { ...proposal, unit: '  ' + 'x'.repeat(13) + '   📅  ' }, false, 'UTC')).goal!;
+  assert.equal(fit.unit, exact);
 });

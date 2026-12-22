@@ -8,7 +8,7 @@ import type { ChatEvent } from './store.ts';
 
 // The adapter test at the end sends a mail through email.ts, which reads the mailbox's password from the vaults and,
 // on a computer, from the kit's own store (the Keychain on a Mac). So this file gets its own data folder, home and kit
-// folder and the kit's file store, before anything of Taskdesk is imported: never the person's real ones.
+// folder and the kit's file store, before anything of Dreamshift is imported: never the person's real ones.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-email-'));
 fs.mkdirSync(path.join(dir, 'home'));
 process.env.TASKDESK_DATA = path.join(dir, 'data');
@@ -66,6 +66,11 @@ test('a sender counts only when the provider confirmed the From domain', () => {
     'mx.google.com; dmarc=pass header.from=example.com', 
     'mx.google.com; dmarc=fail header.from=example.com'
   ], from, G), true, `the provider's own pass on top`);
+
+  // iCloud and Fastmail write lines without a word on the sender above their verdict
+  const icloud = (dmarc: string) => ['bimi.icloud.com; bimi=none', 'arc.icloud.com; arc=none', `dmarc.icloud.com; dmarc=${dmarc} header.from=example.com`];
+  assert.equal(senderVerified(icloud('pass'), from, ['icloud.com']), true, 'the verdict below bimi and arc');
+  assert.equal(senderVerified([...icloud('fail'), ...icloud('pass')], from, ['icloud.com']), false, 'a forged pass below that verdict');
 });
 
 test('a forged Authentication-Results header in a parsed mail does not confirm the sender', async () => {
@@ -97,21 +102,28 @@ test('mail servers on internal networks are refused', () => {
 const SENT = 'Shall I book the room for Friday?\n\n1. Yes\n2. No\n\nAnswer with the number.';
 
 test('a quote of the agent\'s own mail is left out, wrapped or not', () => {
-  const reply = 'Yes, do it.\n\nOn Mon, 7 Dec 2026 at 22:01, Taskdesk <agent@example.com> wrote:\n> Shall I book the room for\n> Friday?\n>\n> 1. Yes\n> 2. No\n>\n> Answer with the number.\n';
+  const reply = 'Yes, do it.\n\nOn Mon, 7 Dec 2026 at 22:01, Dreamshift <agent@example.com> wrote:\n> Shall I book the room for\n> Friday?\n>\n> 1. Yes\n> 2. No\n>\n> Answer with the number.\n';
   assert.deepEqual(splitMail(reply, [SENT]), { text: 'Yes, do it.', own: 'Yes, do it.', rest: '' });
-  assert.deepEqual(splitMail('2\n\nOn Mon, 7 Dec 2026 at 22:01, Taskdesk Agent\n<agent@example.com> wrote:\n> Shall I book the room for Friday? 1. Yes 2. No Answer with the number.', [SENT]), { text: '2', own: '2', rest: '' });
-  assert.equal(splitMail('Ja\n\nAm 07.12.2026 um 22:01 schrieb Taskdesk <agent@example.com>:\n> Frage', ['Frage']).rest, '');
+  assert.deepEqual(splitMail('2\n\nOn Mon, 7 Dec 2026 at 22:01, Dreamshift Agent\n<agent@example.com> wrote:\n> Shall I book the room for Friday? 1. Yes 2. No Answer with the number.', [SENT]), { text: '2', own: '2', rest: '' });
+  assert.equal(splitMail('Ja\n\nAm 07.12.2026 um 22:01 schrieb Dreamshift <agent@example.com>:\n> Frage', ['Frage']).rest, '');
   // Other languages: the header is known by its shape (the address, a date, ":" at the end) right above the quote.
-  for (const head of ['Le lun. 7 déc. 2026 à 22:01, Taskdesk <agent@example.com> a écrit :', 'În lun., 7 dec. 2026 la 22:01, Taskdesk <agent@example.com> a\nscris:'])
+  for (const head of ['Le lun. 7 déc. 2026 à 22:01, Dreamshift <agent@example.com> a écrit :', 'În lun., 7 dec. 2026 la 22:01, Dreamshift <agent@example.com> a\nscris:', '2026年12月7日 22:01、Dreamshift <agent@example.com>：'])
     assert.deepEqual(splitMail(`Sí\n\n${head}\n> Frage`, ['Frage']), { text: 'Sí', own: 'Sí', rest: '' }, head);
   // The shape alone is not a quote header: it needs the date and the quote below it.
   assert.equal(splitMail('Ask Ada <ada@example.com>:\n> Which day?').own, 'Ask Ada <ada@example.com>:');
   // Outlook's original message in another language: its separator by shape (a phrase between dashes), its fields by
   // shape (a short label and ":"), so the agent's own mail below them is left out as in English.
-  assert.deepEqual(splitMail('Sí, resérvala.\n\n-----Mensaje original-----\nDe: Taskdesk <agent@example.com>\nEnviado: lunes, 7 de diciembre de 2026 22:01\nPara: Ada\nAsunto: Sala\n\nFrage', ['Frage']), { text: 'Sí, resérvala.', own: 'Sí, resérvala.', rest: '' });
+  assert.deepEqual(splitMail('Sí, resérvala.\n\n-----Mensaje original-----\nDe: Dreamshift <agent@example.com>\nEnviado: lunes, 7 de diciembre de 2026 22:01\nPara: Ada\nAsunto: Sala\n\nFrage', ['Frage']), { text: 'Sí, resérvala.', own: 'Sí, resérvala.', rest: '' });
   assert.equal(commandOf('stop\nPlease look at the invoice from Bob'), null);
   assert.equal(commandOf('Please stop'), null);
   assert.equal(commandOf(''), null);
+});
+
+test('toEmail: keeps balanced parentheses whole in link URLs', () => {
+  assert.equal(toEmail('[https://example.com/Foo_(bar)](https://example.com/Foo_(bar))'), 'https://example.com/Foo_(bar)');
+  assert.equal(toEmail('[Foo](https://example.com/Foo_(bar))'), 'Foo (https://example.com/Foo_(bar))');
+  assert.equal(toEmail('[docs](HTTPS://example.com)'), 'docs (HTTPS://example.com)');
+  assert.equal(toEmail('[docs](Https://example.com)'), 'docs (Https://example.com)');
 });
 
 test('auto-replies, lists and bounces are never answered', () => {
@@ -139,6 +151,15 @@ test('servers of the common providers; Outlook says why it cannot', () => {
   // A Google Workspace domain on Gmail's servers: Google's own headers count, not gmail.com's.
   assert.deepEqual(serversFor('a@example.org', { imapHost: 'imap.gmail.com', smtpHost: 'smtp.gmail.com' }).authserv, ['google.com']);
   assert.deepEqual(serversFor('a@example.org', { imapHost: 'imap.gmail.com', smtpHost: 'smtp.gmail.com', authserv: 'example.net' }).authserv, ['example.net']);
+  // A provider under a two-level suffix: its own domain, never the suffix (every server under co.uk would count).
+  assert.deepEqual(serversFor('a@example.co.uk', { imapHost: 'imap.example.co.uk', smtpHost: 'smtp.example.co.uk' }).authserv, ['example.co.uk']); // private-scan: allow made-up address under a reserved example name
+  assert.deepEqual(serversFor('a@example.com.au', { imapHost: 'mail.example.com.au', smtpHost: 'mail.example.com.au' }).authserv, ['example.com.au']); // private-scan: allow made-up address under a reserved example name
+  const auth = serversFor('a@example.co.uk', { imapHost: 'imap.example.co.uk', smtpHost: 'smtp.example.co.uk' }).authserv; // private-scan: allow made-up address under a reserved example name
+  assert.equal(senderVerified(['mx.evil.co.uk; dmarc=pass header.from=example.net'], 'boss@example.net', auth), false, 'a header of another server under co.uk');
+  assert.equal(senderVerified(['mx.example.co.uk; dmarc=pass header.from=example.net'], 'boss@example.net', auth), true);
+  // A suffix saved by an older setup, or typed as the provider's domain, trusts no one.
+  assert.equal(senderVerified(['mx.evil.co.uk; dmarc=pass header.from=example.net'], 'boss@example.net', ['co.uk']), false);
+  assert.deepEqual(serversFor('a@example.co.uk', { imapHost: 'imap.example.co.uk', smtpHost: 'smtp.example.co.uk', authserv: 'co.uk' }).authserv, ['example.co.uk']); // private-scan: allow made-up address under a reserved example name
   assert.deepEqual(serversFor('a@example.org', { imapHost: 'mail.example.org:143', smtpHost: 'mail.example.org:587' }), {
     imap: { host: 'mail.example.org', port: 143, secure: false },
     smtp: { host: 'mail.example.org', port: 587, secure: false },
@@ -151,6 +172,7 @@ test('addresses and mail text', () => {
   assert.equal(isAddress('ada at example'), false);
   assert.equal(isAddress('"a"@example.com'), false);
   assert.equal(toEmail('See [the PR](https://example.com/1) and ![x](https://example.com/a.png)\n\n\n\nok'), 'See the PR (https://example.com/1) and https://example.com/a.png\n\nok');
+  assert.equal(toEmail('![Mercury](https://upload.wikimedia.org/wiki/Mercury_(planet).png)'), 'https://upload.wikimedia.org/wiki/Mercury_(planet).png');
 });
 
 // Email has no buttons, so a card's text is the whole mail: cardAsk and cardDone list its choices, numbered, with one
@@ -165,7 +187,7 @@ test('a card goes out by email with its choices once', async () => {
   const box = path.join(DATA_DIR, 'channels', 'email', 'local');
   fs.mkdirSync(box, { recursive: true });
   fs.writeFileSync(path.join(box, 'config.json'), JSON.stringify({ address: 'agent@example.com', allow: ['ada@example.com'], to: 'ada@example.com', thread: null, uidValidity: null, lastUid: 0 }));
-  fs.writeFileSync(path.join(box, 'secret.json'), JSON.stringify({ user: 'agent@example.com', imap: { host: 'imap.example.com', port: 993, secure: true }, smtp: { host: 'smtp.example.com', port: 465, secure: true }, authserv: ['example.com'] }));
+  fs.writeFileSync(path.join(box, 'secret.json'), JSON.stringify({ user: 'agent@example.com', password: 'app-password', imap: { host: 'imap.example.com', port: 993, secure: true }, smtp: { host: 'smtp.example.com', port: 465, secure: true }, authserv: ['example.com'] }));
   const mails: { text: string }[] = [];
   const createTransport = nodemailer.createTransport;
   nodemailer.createTransport = (() => ({ sendMail: async (m: { text: string }) => (mails.push(m), { messageId: `<m${mails.length}@example.com>` }) })) as never;
@@ -190,4 +212,12 @@ test('a card goes out by email with its choices once', async () => {
     if (plain === undefined) delete process.env.TASKDESK_EMAIL_PLAIN;
     else process.env.TASKDESK_EMAIL_PLAIN = plain;
   }
+});
+
+test('withRest keeps the rest of a long mail whole at its 8000-character limit', () => {
+  const rest = `${'a'.repeat(7999)}\u{1F600}tail`;
+  const out = withRest('hi', rest);
+  assert.ok(out.includes(`[End of the rest of the mail]`));
+  assert.ok(out.includes(`${'a'.repeat(7999)}\n… (5 more characters)`), JSON.stringify(out.slice(-60)));
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out));
 });

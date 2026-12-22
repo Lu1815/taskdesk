@@ -3,6 +3,7 @@ import type { WorkflowJob } from './store.ts';
 import { nextCron } from './cronzone.ts';
 
 import { chartColors, charts, metrics, metricFields, type Goal, type Metrics } from './goaltypes.ts';
+import { clip } from '../web/imagerefs.ts';
 export type { Goal } from './goaltypes.ts';
 
 export function changeMetric(bot: Metrics, jobs: WorkflowJob[], input: unknown, owner: boolean, tz: string) {
@@ -26,7 +27,7 @@ export function reached(g: Goal) {
 type Change = { goal?: Goal; jobs: WorkflowJob[] } | { error: string };
 type Reading = Goal['readings'][number];
 const MAX_READINGS = 90;
-const clean = (s: unknown, n: number) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+const clean = (s: unknown, n: number) => (typeof s === 'string' ? clip(s.replace(/\s+/g, ' ').trim(), n) : '');
 
 function boundReadings(readings: Reading[]): Reading[] {
   return readings.length <= MAX_READINGS ? readings : [readings[0], ...readings.slice(-(MAX_READINGS - 1))];
@@ -63,8 +64,7 @@ function mergeReadings(history: Reading[], existing: Reading[]): Reading[] {
   return boundReadings([...byTime.values()].sort((a, b) => a.at - b.at));
 }
 
-export function trackingJob(goal: Goal | undefined, jobs: WorkflowJob[], owner: boolean, tz: string, now = Date.now()): WorkflowJob | { error: string } {
-  if (!owner) return { error: 'Only the owner can start goal tracking.' };
+export function trackingJob(goal: Goal | undefined, jobs: WorkflowJob[], _owner: boolean, tz: string, now = Date.now()): WorkflowJob | { error: string } {
   if (!goal || jobs.some((job) => job.id === goal.id)) return { error: 'This goal action is no longer available.' };
   if (!goal.readings.some((r) => r.value != null)) return { error: 'Measure the baseline before starting tracking.' };
   const cron = Array.from({ length: 60 }, (_, minute) => minute + ' 9 * * *').find((slot) => !jobs.some((job) => job.cron === slot));
@@ -76,13 +76,15 @@ export function trackingJob(goal: Goal | undefined, jobs: WorkflowJob[], owner: 
     tz,
     nextRunAt,
     fresh: true,
-    title: goal.metric.slice(0, 48),
+    // clip, not slice: a limit inside an emoji drops one character, never half a surrogate pair.
+    title: clip(goal.metric, 48),
     prompt: 'Measure the approved Bot goal. Follow the goal instructions for this run.',
   };
 }
 
-// Only the owner accepts a proposal or grants fresh runs. The proposal ID binds a click or
-// observation to the exact metric the person saw, even when two tabs are open.
+// Bots can propose goals and enable measurement tracking once a real baseline is measured.
+// Only the owner configures existing goals, stops them, or grants optimization runs. The proposal ID
+// binds a click or observation to the exact metric the person saw, even when two tabs are open.
 export function changeGoal(prev: Goal | undefined, jobs: WorkflowJob[], input: unknown, owner: boolean, tz: string, now = Date.now()): Change {
   if (!input || typeof input !== 'object') return { error: 'Invalid goal.' };
   const x = input as Record<string, unknown>;
@@ -121,24 +123,27 @@ export function changeGoal(prev: Goal | undefined, jobs: WorkflowJob[], input: u
         return { error: 'A goal needs a metric, unit, source, direction, target and a measured baseline or a reason it is missing.' };
       readings = [{ at: now, value: value as number | null, ...(note ? { note } : {}) }];
     }
-    return {
-      jobs,
-      goal: {
-        id: randomUUID().slice(0, 8),
-        metric,
-        description: clean(x.description, 240) || source,
-        chart: 'area',
-        ...display,
-        unit,
-        source,
-        direction,
-        target,
-        tracking: false,
-        remaining: 0,
-        paused: false,
-        readings,
-      },
+    const proposed: Goal = {
+      id: randomUUID().slice(0, 8),
+      metric,
+      description: clean(x.description, 240) || source,
+      chart: 'area',
+      ...display,
+      unit,
+      source,
+      direction,
+      target,
+      tracking: false,
+      remaining: 0,
+      paused: false,
+      readings,
     };
+    if (x.tracking === true || x.track === true) {
+      const job = trackingJob(proposed, jobs, owner, tz, now);
+      if ('error' in job) return job;
+      return { goal: { ...proposed, tracking: true }, jobs: [...jobs, job] };
+    }
+    return { jobs, goal: proposed };
   }
   if (!prev || prev.id !== x.id) return { error: 'This goal has changed. Open it again.' };
   const goal = { ...prev };
@@ -181,7 +186,13 @@ export function changeGoal(prev: Goal | undefined, jobs: WorkflowJob[], input: u
     if (reached(goal)) goal.remaining = 0;
     return { goal, jobs };
   }
-  if (!owner) return { error: 'Only the owner can change goal tracking and optimization.' };
+  if (x.action === 'track') {
+    const job = trackingJob(goal, jobs, owner, tz, now);
+    if ('error' in job) return job;
+    if (x.firstCheck !== undefined && x.firstCheck !== job.nextRunAt) return { error: 'The first check changed. Review the tracking schedule again.' };
+    return { goal: { ...goal, tracking: true, remaining: 0, paused: false }, jobs: [...jobs, job] };
+  }
+  if (!owner) return { error: 'Only the owner can change goal settings or optimization.' };
   if (x.action === 'configure') {
     const hasTarget = x.target !== undefined;
     const hasDirection = x.direction !== undefined;
@@ -205,12 +216,6 @@ export function changeGoal(prev: Goal | undefined, jobs: WorkflowJob[], input: u
     return { jobs, goal: { ...goal, ...display, target, direction } };
   }
   if (x.action === 'stop') return { jobs: jobs.filter((j) => j.id !== goal.id) };
-  if (x.action === 'track') {
-    const job = trackingJob(goal, jobs, owner, tz, now);
-    if ('error' in job) return job;
-    if (x.firstCheck !== undefined && x.firstCheck !== job.nextRunAt) return { error: 'The first check changed. Review the tracking schedule again.' };
-    return { goal: { ...goal, tracking: true, remaining: 0, paused: false }, jobs: [...jobs, job] };
-  }
   if (!goal.tracking) return { error: 'Start tracking first.' };
   if (x.action === 'approve' && !goal.remaining && !reached(goal)) return { jobs, goal: { ...goal, remaining: 3, paused: false } };
   if (x.action === 'pause' && goal.remaining) return { jobs, goal: { ...goal, paused: true } };

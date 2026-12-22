@@ -14,7 +14,7 @@ process.env.TASKDESK_MOBILE = '0';
 process.env.TASKDESK_CLAUDE = path.join(dir, 'no-claude');
 
 const store = await import('./store.ts');
-const { taskdeskTools } = await import('./tools.ts');
+const { dreamshiftTools } = await import('./tools.ts');
 const { transcript } = await import('./runner.ts');
 const { argsLine, noteToolCall, toolCallsOf, forgetToolCalls, clearToolCallsCache } = await import('./toolcalls.ts');
 
@@ -24,6 +24,8 @@ test('argsLine: one short line', () => {
   assert.equal(long.length, 160);
   assert.ok(long.endsWith('…'));
   assert.equal(argsLine(undefined), '{}');
+  // An emoji across the cut goes whole: half of it is a broken character.
+  assert.equal(argsLine({ t: `${'x'.repeat(152)}😀😀` }), `{"t":"${'x'.repeat(152)}…`);
 });
 
 test('ask_user and report_done are not kept (their own events show them); the list is capped', () => {
@@ -42,7 +44,7 @@ test('ask_user and report_done are not kept (their own events show them); the li
 test('a set_title call shows in the orchestrator transcript, in its place by time', async () => {
   const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
   store.addEvent(t.id, { kind: 'user', text: 'Set the title, then report done.', by: 'person', mode: 'continue' } as never);
-  const setTitle = taskdeskTools(t.id, () => ({ ask: null, done: null })).find((d) => d.name === 'set_title')!;
+  const setTitle = dreamshiftTools(t.id, () => ({ ask: null, done: null })).find((d) => d.name === 'set_title')!;
   const r = await setTitle.handler({ title: 'Engine test' });
   assert.ok(!r.isError);
   await new Promise((ok) => setTimeout(ok, 5));
@@ -73,4 +75,24 @@ test('tool calls persist durably across a service restart and scrub secrets', as
   assert.ok(fs.existsSync(file), 'toolcalls file written to disk');
   store.deleteTask(t.id);
   assert.ok(!fs.existsSync(file), 'toolcalls file removed on deleteTask');
+});
+
+test('argsLine scrubs OAuth-style keys and secrets at any nesting depth', () => {
+  const access = argsLine({ access_token: 'abc123', refresh_token: 'def456', client_secret: 's3cr3t', 'x-api-key': 'k9', title: 'Keep me' });
+  assert.ok(!access.includes('abc123'));
+  assert.ok(!access.includes('def456'));
+  assert.ok(!access.includes('s3cr3t'));
+  assert.ok(!access.includes('k9'));
+  assert.ok(access.includes('"title":"Keep me"'));
+  const deep = argsLine({ a: { b: { c: { d: { e: { password: 'hunter2' } } } } }, t: 'x' });
+  assert.ok(!deep.includes('hunter2'));
+  assert.ok(deep.includes('"t":"x"'));
+});
+
+test('argsLine hides one-time-code secrets in login fields', () => {
+  for (const otp of ['otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP', 'JBSWY3DPEHPK3PXP']) {
+    const line = argsLine({ op: 'edit', fields: { title: 'GitHub', otp } });
+    assert.ok(!line.includes('JBSWY3DPEHPK3PXP'), line);
+    assert.match(line, /"otp":"\[hidden\]"/);
+  }
 });

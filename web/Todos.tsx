@@ -7,16 +7,16 @@
 // the phones; the open app shows a note (App.tsx `todo-due`).
 import { DatePick, TimePick } from "./DatePick.tsx";
 import { inOverlay } from "./typing.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "./i18n.ts";
 import { undoable } from "./undo.ts";
 import { api, type OwnTodo, type Task, type TodoFields, type TodoGroup } from "./api.ts";
 import { I } from "./icons.tsx";
 import { getCaps } from "./caps.ts";
-import { BUCKETS, GROUP_COLORS, PRIO_BUCKETS, REMIND_STEPS, bucketOf, byDue, cleanGrouping, dueLabel, hasTime, prioBucketOf, remindLabel, type TodoGrouping } from "./todos.ts";
+import { BUCKETS, GROUP_COLORS, PRIO_BUCKETS, REMIND_STEPS, bucketOf, byDue, cleanGrouping, cleanTodoFilter, dueLabel, hasTime, prioBucketOf, remindLabel, type TodoGrouping } from "./todos.ts";
 import { PriorityIcon } from "./PriorityIcon.tsx";
 import { CloseButton, Surface } from "./surface.tsx";
-import { Button, Chip, Count, Empty, IconButton, Segmented, Select, SidebarRow } from "./ui.tsx";
+import { Button, Chip, Count, Dot, Empty, IconButton, Segmented, Select, SidebarRow, SkeletonRows } from "./ui.tsx";
 
 /** The group dropdown's last item: makes a new group (a name field takes the dropdown's place). */
 const NEW_GROUP = "\u0001new";
@@ -86,11 +86,13 @@ type TodosProps = { tasks: Task[]; /** every task shown, to find the one an agen
  * `side`: the sidebar's row (counts, + new to-do), a click opens the page. `list`: the whole list (the page, the
  * phone's To-dos tab). `listen`: this one opens the editor on ⇧T (only one mounted copy may).
  */
-export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, sel, listen = true }: TodosProps & { mode: "side" | "list"; onPage?: () => void; sel?: boolean; listen?: boolean }) {
+export const YourTodos = memo(function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, sel, listen = true }: TodosProps & { mode: "side" | "list"; onPage?: () => void; sel?: boolean; listen?: boolean }) {
   const tr = useT();
   const open = mode === "list";
   const [showDone, setShowDone] = useState(false);
   const [own, setOwn] = useState<OwnTodo[]>([]);
+  // Until the first list is in, an empty list is not "All done.": it is not known yet (or could not be read).
+  const [read, setRead] = useState<"loading" | "ok" | "failed">("loading");
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [filter, setFilter] = useState<string>(() => store.get("todos:group") ?? "all");
   /** By due date (default) or by priority; this device. */
@@ -118,9 +120,15 @@ export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, s
       .then((r) => {
         setOwn(r.todos);
         setGroups(r.groups);
+        setFilter((f) => {
+          const next = cleanTodoFilter(f, r.groups);
+          if (next !== f) store.set("todos:group", next);
+          return next;
+        });
         setFlipped(new Map());
+        setRead("ok");
       })
-      .catch(() => {});
+      .catch(() => setRead((x) => (x === "ok" ? x : "failed")));
   }, []);
   useEffect(() => {
     load();
@@ -238,15 +246,10 @@ export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, s
           tip={tr("To-dos · G T")}
           kbd="G T"
           trailing={
-            (overdue > 0 || allOpen.length > 0) && (
-              <>
-                {overdue > 0 && (
-                  <Count className="overdue" tip={tr("Overdue")}>
-                    {overdue}
-                  </Count>
-                )}
-                {allOpen.length > 0 && <Count>{allOpen.length}</Count>}
-              </>
+            overdue > 0 && (
+              <Count tone="strong" tip={tr("Overdue")}>
+                {overdue}
+              </Count>
             )
           }
           actions={
@@ -304,7 +307,16 @@ export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, s
               {tr("New to-do")}
             </Button>
           </div>
-          {openRows.length === 0 && <Empty size="sm" className="todos-empty">{filter === "all" ? tr("All done.") : tr("Nothing open in this group.")}</Empty>}
+          {openRows.length === 0 && read === "loading" && <SkeletonRows rows={3} meta={false} leading="check" label={tr("Loading…")} />}
+          {openRows.length === 0 && read === "failed" && (
+            <Empty size="sm" className="todos-empty">
+              {tr("Could not load the to-dos.")}{" "}
+              <Button variant="ghost" size="sm" onClick={() => (setRead("loading"), load())}>
+                {tr("Retry")}
+              </Button>
+            </Empty>
+          )}
+          {openRows.length === 0 && read === "ok" && <Empty size="sm" className="todos-empty">{filter === "all" ? tr("All done.") : tr("Nothing open in this group.")}</Empty>}
           {openRows.length > 0 && (
             <Segmented
               className="todos-by"
@@ -377,7 +389,7 @@ export function YourTodos({ tasks, all, onOpen, onTick, onError, mode, onPage, s
       )}
     </div>
   );
-}
+});
 
 function NewGroupInput({ onDone, onError }: { onDone: (g: TodoGroup | null) => void; onError: (m: string) => void }) {
   const tr = useT();
@@ -475,9 +487,7 @@ function TodoEditor({ row, groups, defaultGroup, onGroups, onOpenTask, agentTask
     if (!row?.own) return;
     try {
       const own = row.own;
-      await undoable(tr("Deleted “{text}”", { text: own.text.slice(0, 40) }), () => api.deleteTodo(own.id), () =>
-        api.addTodo({ text: own.text, notes: own.notes, group: own.group ?? null, due: own.due ?? null, remind: own.remind ?? [], done: own.done }).then(reload),
-      );
+      await undoable(tr("Deleted “{text}”", { text: own.text.slice(0, 40) }), () => api.deleteTodo(own.id), () => api.restoreIssue(own).then(reload));
       onSaved();
     } catch (e) {
       onError((e as Error).message);
@@ -516,7 +526,7 @@ function TodoEditor({ row, groups, defaultGroup, onGroups, onOpenTask, agentTask
               onChange={(v) => (v === NEW_GROUP ? setNewGroup("") : setGroup(v))}
               options={[
                 { value: "", label: tr("None") },
-                ...groups.map((g) => ({ value: g.id, label: g.name, icon: <i className="todo-group-dot" style={{ background: g.color }} /> })),
+                ...groups.map((g) => ({ value: g.id, label: g.name, icon: <Dot color={g.color} /> })),
                 { value: NEW_GROUP, label: tr("New group…"), icon: <I.plus /> },
               ]}
             />
@@ -606,8 +616,22 @@ function GroupsDialog({ groups, onClose, onError }: { groups: TodoGroup[]; onClo
       .catch((e: Error) => onError(e.message));
   };
   const remove = (g: TodoGroup) => {
-    // No confirm: Z (and the toast's Undo) makes the group again.
-    undoable(tr("Removed the group “{name}”", { name: g.name }), () => api.deleteTodoGroup(g.id), () => api.addTodoGroup(g.name).then((n) => api.editTodoGroup(n.id, { color: g.color })).then(reload))
+    // No confirm: Z (and the toast's Undo) makes the group again (a new id) and puts its to-dos back in it.
+    api
+      .issues()
+      .then((data) => {
+        const full = data.groups.find((x) => x.id === g.id);
+        const members = data.issues.filter((i) => i.group === g.id).map((i) => i.id);
+        return undoable(
+          tr("Removed the group “{name}”", { name: g.name }),
+          () => api.deleteTodoGroup(g.id),
+          async () => {
+            const n = await api.addIssueGroup({ name: g.name, color: g.color, shared: full?.shared, key: full?.key });
+            await Promise.all(members.map((id) => api.editIssue(id, { group: n.id })));
+            reload();
+          },
+        );
+      })
       .then(() => setList((l) => l.filter((x) => x.id !== g.id)))
       .catch((e: Error) => onError(e.message));
   };

@@ -81,7 +81,7 @@ test('every row opens the same full URL, including a split scheme and a nested r
 test('a hard newline or a space on the last column ends the link', async () => {
   const text = 'https://example.com';
   for (const separator of ['\r\n', ' ']) {
-    const term = await output(text.length + (separator === ' ' ? 1 : 0), text + separator + 'more');
+    const term = await output(text.length + (separator === ' ' ? 1 : 0), text + separator + '界more');
     assert.deepEqual(terminalLinks(term.buffer.active, term.cols, 1).map((l) => l.text), [text]);
     assert.deepEqual(terminalLinks(term.buffer.active, term.cols, 2), []);
     term.dispose();
@@ -98,4 +98,25 @@ test('repeated URLs have separate click ranges in terminal cells after wide and 
   ]);
   assert.deepEqual(terminalLinks(term.buffer.active, term.cols, 2), [links[1]]);
   term.dispose();
+});
+
+test("linksIn keeps a link's balanced parentheses and leaves the ones around it", () => {
+  const wiki = "https://en.wikipedia.org/wiki/Mercury_(planet)";
+  assert.deepEqual(linksIn(`see ${wiki} for more`), [wiki]);
+  assert.deepEqual(linksIn(`(see ${wiki}).`), [wiki]);
+  assert.deepEqual(linksIn("[docs](https://example.com/a_(b))"), ["https://example.com/a_(b)"]);
+  assert.deepEqual(linksIn("Open (https://example.com/login)."), ["https://example.com/login"]);
+});
+
+test('a wide character wrapping inside a URL does not split the link at the unused cell', async () => {
+  const prefix = 'https://example.com/';
+  const text = prefix + '界/details';
+  const term = await output(prefix.length + 1, text);
+  try {
+    const range = { start: { x: 1, y: 1 }, end: { x: 10, y: 2 } };
+    assert.deepEqual(terminalLinks(term.buffer.active, term.cols, 1), [{ text, range }]);
+    assert.deepEqual(terminalLinks(term.buffer.active, term.cols, 2), [{ text, range }]);
+  } finally {
+    term.dispose();
+  }
 });
